@@ -3,13 +3,13 @@ allprojects {
     version = '0.1.0-SNAPSHOT'
 }
 
-def runtimeModuleNames = [
+def apiBaselineModules = [
         'filegdb4j-geometry',
         'filegdb4j-core',
         'filegdb4j-jts'
 ]
 
-def snapshotModuleNames = runtimeModuleNames + ['filegdb4j-jdbc']
+def snapshotModuleNames = apiBaselineModules + ['filegdb4j-jdbc']
 
 def mavenUsername = providers.gradleProperty('MAVEN_USERNAME')
         .orElse(providers.environmentVariable('MAVEN_USERNAME'))
@@ -42,14 +42,7 @@ subprojects {
 
     tasks.withType(JavaCompile).configureEach {
         options.encoding = 'UTF-8'
-    }
-
-    // The three runtime modules must be consumable on Java 8 (claeis/ili2db
-    // baseline). Build with the JDK 21 toolchain, emit Java 8 bytecode.
-    if (runtimeModuleNames.contains(project.name)) {
-        tasks.named('compileJava') {
-            options.release = 8
-        }
+        options.release = 21
     }
 
     tasks.withType(Test).configureEach {
@@ -119,7 +112,7 @@ tasks.register('verifySnapshotPublication') {
 
 tasks.register('publishSnapshots') {
     group = 'publishing'
-    description = 'Publishes the Java 8 libraries and JDBC driver to both snapshot repositories.'
+    description = 'Publishes the libraries and JDBC driver to both snapshot repositories.'
     dependsOn 'verifySnapshotPublication'
     ['InterlisGuruSnapshots', 'SogeoSnapshots'].each { target ->
         dependsOn snapshotModuleNames.collect { moduleName ->
@@ -140,9 +133,9 @@ tasks.register('publishSnapshots') {
 tasks.register('verifyApiCompatibility', Exec) {
     group = 'verification'
     description = 'Fails if a public API entry of the runtime modules was removed or changed.'
-    dependsOn runtimeModuleNames.collect { moduleName -> ":${moduleName}:jar" }
+    dependsOn apiBaselineModules.collect { moduleName -> ":${moduleName}:jar" }
     doFirst {
-        def jars = runtimeModuleNames.collect { moduleName ->
+        def jars = apiBaselineModules.collect { moduleName ->
             project(":${moduleName}").tasks.named('jar').get().archiveFile.get().asFile.absolutePath
         }
         commandLine(['python3', 'tools/api/api.py', 'check', 'tools/api/baseline'] + jars)
@@ -152,9 +145,9 @@ tasks.register('verifyApiCompatibility', Exec) {
 tasks.register('updateApiBaseline', Exec) {
     group = 'verification'
     description = 'Regenerates tools/api/baseline from the current build.'
-    dependsOn runtimeModuleNames.collect { moduleName -> ":${moduleName}:jar" }
+    dependsOn apiBaselineModules.collect { moduleName -> ":${moduleName}:jar" }
     doFirst {
-        def jars = runtimeModuleNames.collect { moduleName ->
+        def jars = apiBaselineModules.collect { moduleName ->
             project(":${moduleName}").tasks.named('jar').get().archiveFile.get().asFile.absolutePath
         }
         commandLine(['python3', 'tools/api/api.py', 'dump', 'tools/api/baseline'] + jars)

@@ -9,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** Exclusive, recoverable directory transaction. Foreign applications must close the GDB first. */
@@ -136,7 +135,7 @@ public final class FileGdbEditSession implements AutoCloseable {
     }
     // Flush every changed file before publishing the commit intent.
     try (Stream<Path> files = Files.walk(work)) {
-      for (Path p : files.filter(Files::isRegularFile).collect(Collectors.toList())) {
+      for (Path p : files.filter(Files::isRegularFile).toList()) {
         cancellation.run();
         try (FileChannel c = FileChannel.open(p, StandardOpenOption.WRITE)) {
           c.force(true);
@@ -210,7 +209,7 @@ public final class FileGdbEditSession implements AutoCloseable {
   private void rejectForeignLocks() throws IOException {
     if (!Files.isDirectory(target)) return;
     try (Stream<Path> paths = Files.walk(target)) {
-      for (Path p : paths.collect(Collectors.toList())) {
+      for (Path p : paths.toList()) {
         cancellation.run();
         if (p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".lock"))
           throw new IOException("Close other FileGDB users before editing; lock exists: " + p);
@@ -222,7 +221,7 @@ public final class FileGdbEditSession implements AutoCloseable {
       throws IOException {
     Map<String, String> values = new TreeMap<>();
     try (Stream<Path> paths = Files.walk(root)) {
-      for (Path p : paths.collect(Collectors.toList())) {
+      for (Path p : paths.toList()) {
         cancellation.run();
         if (Files.isSymbolicLink(p))
           throw new IOException("Symbolic links inside FileGDB are unsupported: " + p);
@@ -241,7 +240,7 @@ public final class FileGdbEditSession implements AutoCloseable {
               digest.update(buffer, 0, n);
             }
           }
-          values.put(name, toHex(digest.digest()));
+          values.put(name, HexFormat.of().formatHex(digest.digest()));
         } catch (java.security.NoSuchAlgorithmException e) {
           throw new AssertionError(e);
         }
@@ -250,20 +249,9 @@ public final class FileGdbEditSession implements AutoCloseable {
     return values;
   }
 
-  private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
-
-  private static String toHex(byte[] bytes) {
-    StringBuilder sb = new StringBuilder(bytes.length * 2);
-    for (byte b : bytes) {
-      sb.append(HEX_DIGITS[(b >> 4) & 0xF]);
-      sb.append(HEX_DIGITS[b & 0xF]);
-    }
-    return sb.toString();
-  }
-
   private static void copy(Path root, Path target, Runnable cancellation) throws IOException {
     try (Stream<Path> paths = Files.walk(root)) {
-      for (Path source : paths.collect(Collectors.toList())) {
+      for (Path source : paths.toList()) {
         cancellation.run();
         Path dest = target.resolve(root.relativize(source));
         if (Files.isDirectory(source)) Files.createDirectory(dest);
@@ -285,7 +273,7 @@ public final class FileGdbEditSession implements AutoCloseable {
   private static void remove(Path root) throws IOException {
     if (!Files.exists(root)) return;
     try (Stream<Path> paths = Files.walk(root)) {
-      for (Path p : paths.sorted(Comparator.reverseOrder()).collect(Collectors.toList()))
+      for (Path p : paths.sorted(Comparator.reverseOrder()).toList())
         Files.delete(p);
     }
   }

@@ -59,10 +59,15 @@ recognised.
 | `filegdb4j-cli` | `filegdb4j-cli` | Small inspection command line tool |
 
 Core depends only on Geometry and the JDK. JTS and JDBC are separate adapters over Core.
-The CLI and test support use Core and JTS. Hop uses the Java 8 libraries on the classpath.
+The CLI and test support use Core and JTS. Hop uses the libraries on the classpath.
 Only JDBC brings in H2.
 
 ## Build
+
+All artifacts require Java 21 or later. This raises the minimum JVM for Geometry,
+Core and JTS from Java 8 to Java 21 in the current 0.1.0 snapshot. Hop uses
+Java 21 and interlis-db uses Java 25. The public library API and the classpath
+setup remain unchanged.
 
 ```bash
 ./gradlew build          # compile and run tests
@@ -101,7 +106,7 @@ repository first:
 ./gradlew publishToMavenLocal
 ```
 
-The main branch workflow verifies Java 8 API compatibility, builds a single bundle,
+The main branch workflow verifies library API compatibility, builds a single bundle,
 and deploys it in two independent jobs. Each job resolves the four modules from its
 own repository with an empty Maven cache. Pull requests only run verification.
 
@@ -112,7 +117,7 @@ own repository with an empty Maven cache. Pull requests only run verification.
 
 Use `./gradlew publishSnapshots --dry-run` to inspect both targets without uploading.
 Use `./gradlew verifyApiCompatibility` before changing the libraries consumed by Hop.
-The JDBC driver is tested separately and requires Java 21 or later.
+The JDBC driver is tested separately.
 
 Tests that need reference data or the GDAL command line tools are skipped when
 they are not available. The fixture directory is passed through the

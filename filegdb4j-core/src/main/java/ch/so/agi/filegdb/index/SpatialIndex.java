@@ -21,52 +21,11 @@ public final class SpatialIndex {
     return table.resolveSibling(table.getFileName().toString().replace(".gdbtable", ".spx"));
   }
 
-  private static final class Entry implements Comparable<Entry> {
-    private final long key;
-    private final long id;
-
-    private Entry(long key, long id) {
-      this.key = key;
-      this.id = id;
-    }
-
-    public long key() {
-      return key;
-    }
-
-    public long id() {
-      return id;
-    }
-
+  private record Entry(long key, long id) implements Comparable<Entry> {
     @Override
     public int compareTo(Entry e) {
       int c = Long.compare(key, e.key);
       return c == 0 ? Long.compare(id, e.id) : c;
-    }
-
-    @Override
-    public final boolean equals(Object o) {
-      if (this == o) {
-        return true;
-      }
-      if (o == null || getClass() != o.getClass()) {
-        return false;
-      }
-      Entry other = (Entry) o;
-      return key == other.key && id == other.id;
-    }
-
-    @Override
-    public final int hashCode() {
-      int result = 0;
-      result = 31 * result + Long.hashCode(key);
-      result = 31 * result + Long.hashCode(id);
-      return result;
-    }
-
-    @Override
-    public final String toString() {
-      return "Entry[key=" + key + ", id=" + id + "]";
     }
   }
 
@@ -177,48 +136,7 @@ public final class SpatialIndex {
     return p;
   }
 
-  private static final class Head {
-    private final Entry entry;
-    private final int run;
-
-    private Head(Entry entry, int run) {
-      this.entry = entry;
-      this.run = run;
-    }
-
-    public Entry entry() {
-      return entry;
-    }
-
-    public int run() {
-      return run;
-    }
-
-    @Override
-    public final boolean equals(Object o) {
-      if (this == o) {
-        return true;
-      }
-      if (o == null || getClass() != o.getClass()) {
-        return false;
-      }
-      Head other = (Head) o;
-      return run == other.run && Objects.equals(entry, other.entry);
-    }
-
-    @Override
-    public final int hashCode() {
-      int result = 0;
-      result = 31 * result + Objects.hashCode(entry);
-      result = 31 * result + Integer.hashCode(run);
-      return result;
-    }
-
-    @Override
-    public final String toString() {
-      return "Head[entry=" + entry + ", run=" + run + "]";
-    }
-  }
+  private record Head(Entry entry, int run) {}
 
   private static long merge(List<Path> runs, Path target, Runnable cancellation)
       throws IOException {
