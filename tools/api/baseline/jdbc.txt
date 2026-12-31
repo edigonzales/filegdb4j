@@ -1,0 +1,24 @@
+class public interface ch.so.agi.filegdb.jdbc.FileGdbCatalog
+  public abstract java.util.List<ch.so.agi.filegdb.catalog.Domain> domains() throws java.sql.SQLException;
+  public abstract java.util.List<ch.so.agi.filegdb.catalog.RelationshipClass> relationships() throws java.sql.SQLException;
+  public abstract void createDomain(ch.so.agi.filegdb.catalog.Domain) throws java.sql.SQLException;
+  public abstract void createRelationship(ch.so.agi.filegdb.write.RelationshipDefinition) throws java.sql.SQLException;
+class public final class ch.so.agi.filegdb.jdbc.FileGdbDriver implements java.sql.Driver
+  public boolean acceptsURL(java.lang.String);
+  public boolean jdbcCompliant();
+  public ch.so.agi.filegdb.jdbc.FileGdbDriver();
+  public int getMajorVersion();
+  public int getMinorVersion();
+  public java.sql.Connection connect(java.lang.String, java.util.Properties) throws java.sql.SQLException;
+  public java.sql.DriverPropertyInfo[] getPropertyInfo(java.lang.String, java.util.Properties);
+  public java.util.logging.Logger getParentLogger();
+class public final class ch.so.agi.filegdb.jdbc.FileGdbDriver$Statistics
+  public ch.so.agi.filegdb.jdbc.FileGdbDriver$Statistics(long, long);
+  public final boolean equals(java.lang.Object);
+  public final int hashCode();
+  public final java.lang.String toString();
+  public long indexLookups();
+  public long rowsRead();
+class public final class ch.so.agi.filegdb.jdbc.FileGdbEngine implements org.h2.api.TableEngine
+  public ch.so.agi.filegdb.jdbc.FileGdbEngine();
+  public org.h2.table.Table createTable(org.h2.command.ddl.CreateTableData);

@@ -1,6 +1,7 @@
 package ch.so.agi.filegdb.jdbc;
 
 import ch.so.agi.filegdb.*;
+import ch.so.agi.filegdb.index.AttributeIndex;
 import ch.so.agi.filegdb.table.*;
 import ch.so.agi.filegdb.write.*;
 import java.io.*;
@@ -18,56 +19,76 @@ final class Store {
   private FileGeodatabase catalog, writer;
   private FileGdbEditSession edit;
   private boolean dirty;
-  private final Map<String, List<AttributeIndex>> rebuild = new HashMap<>();
   private final List<FileGdbTable> stale = new ArrayList<>();
+  private Object executing;
+  private volatile boolean cancelled;
 
-  // A detached ATX cannot answer joins against uncommitted data. Build only requested
-  // integer keys, lazily, and retain object IDs rather than materializing entire rows.
-  private final Map<String, Map<Integer, IntegerLookup>> lookups = new HashMap<>();
+  synchronized void executing(Object statement) {
+    executing = statement;
+    cancelled = false;
+  }
 
-  private static final class IntegerLookup {
-    final Map<Long, SortedSet<Long>> entries = new HashMap<>();
+  synchronized void cancel(Object statement) {
+    if (executing == statement) cancelled = true;
+  }
 
-    void add(long key, long id) {
-      entries.computeIfAbsent(key, ignored -> new TreeSet<>()).add(id);
-    }
+  private void checkCancelled() {
+    if (cancelled || Thread.currentThread().isInterrupted())
+      throw new java.util.concurrent.CancellationException("FileGDB operation cancelled");
+  }
 
-    void remove(long key, long id) {
-      var ids = entries.get(key);
-      if (ids != null && ids.remove(id) && ids.isEmpty()) entries.remove(key);
+  // The old ATX remains valid for untouched rows. Overlay only changed keys,
+  // so the first equality lookup never has to materialise the entire table.
+  private final Map<String, Map<Integer, IntegerDelta>> lookups = new HashMap<>();
+
+  private static final class IntegerDelta {
+    int size;
+    final Set<Long> removed = new HashSet<>();
+    final Map<Long, Set<Long>> additions = new HashMap<>();
+
+    void change(long id, Long before, Long after) {
+      if (Objects.equals(before, after)) return;
+      if (before != null) {
+        if (removed.add(id)) size++;
+        var ids = additions.get(before);
+        if (ids != null && ids.remove(id)) {
+          size--;
+          if (ids.isEmpty()) additions.remove(before);
+        }
+      }
+      if (after != null && additions.computeIfAbsent(after, ignored -> new HashSet<>()).add(id))
+        size++;
     }
   }
 
-  Iterator<Long> matching(String name, int column, long key) throws IOException {
-    var byColumn = lookups.computeIfAbsent(name, ignored -> new HashMap<>());
-    var lookup = byColumn.get(column);
-    if (lookup == null) {
-      lookup = new IntegerLookup();
-      var table = reader(name);
-      long end = table.totalRecordCount();
-      for (long id = 1; id <= end; id++) {
-        rowsRead++;
-        var row = table.read(id);
-        if (row != null && row.get(column) instanceof Number n) lookup.add(n.longValue(), id);
-      }
-      byColumn.put(column, lookup);
-    }
-    var ids = lookup.entries.get(key);
-    // UPDATE and DELETE may change the key while consuming the cursor.
-    return ids == null ? Collections.emptyIterator() : List.copyOf(ids).iterator();
+  Iterator<Long> matching(String name, AttributeIndex index, int column, long key)
+      throws IOException {
+    var delta = lookups.get(name).get(column);
+    if (delta == null) return null;
+    var ids = new TreeSet<>(index.lookup(reader(name).path(), key, key));
+    ids.removeIf(delta.removed::contains);
+    ids.addAll(delta.additions.getOrDefault(key, Set.of()));
+    return ids.iterator();
+  }
+
+  private static Long number(org.h2.result.Row row, int column) {
+    if (row == null || row.getValue(column) == org.h2.value.ValueNull.INSTANCE) return null;
+    return row.getValue(column).getLong();
   }
 
   void modified(String name, long id, org.h2.result.Row before, org.h2.result.Row after) {
-    var columns = lookups.get(name);
-    if (columns != null) {
-      columns.forEach(
-          (column, lookup) -> {
-            if (before != null && before.getValue(column) != org.h2.value.ValueNull.INSTANCE)
-              lookup.remove(before.getValue(column).getLong(), id);
-            if (after != null && after.getValue(column) != org.h2.value.ValueNull.INSTANCE)
-              lookup.add(after.getValue(column).getLong(), id);
-          });
-    }
+    // Bound memory for bulk imports. A dropped overlay falls back to an exact
+    // scan until flush, when Core rebuilds the on-disk index.
+    lookups
+        .get(name)
+        .entrySet()
+        .removeIf(
+            entry -> {
+              int column = entry.getKey();
+              var delta = entry.getValue();
+              delta.change(id, number(before, column), number(after, column));
+              return delta.size > 65536;
+            });
     var old = readers.remove(name);
     if (old != null) stale.add(old);
   }
@@ -119,14 +140,14 @@ final class Store {
     if (readOnly) throw new IOException("Read-only FileGDB");
     if (edit == null) {
       invalidate();
-      edit = FileGdbEditSession.open(target, create, () -> {}, timeoutMillis);
+      edit = FileGdbEditSession.open(target, create, this::checkCancelled, timeoutMillis);
       edit.database().close();
     }
   }
 
   private FileGeodatabase writable() throws IOException {
     if (edit == null) throw new IOException("Mutation outside FileGDB transaction");
-    if (writer == null) writer = FileGeodatabase.openWritable(path());
+    if (writer == null) writer = FileGeodatabase.openWritable(path(), this::checkCancelled);
     return writer;
   }
 
@@ -163,7 +184,7 @@ final class Store {
   void register(Object definition) throws IOException {
     if (edit == null) throw new IOException("Missing edit session");
     flush();
-    try (var db = FileGeodatabase.openWritable(path())) {
+    try (var db = FileGeodatabase.openWritable(path(), this::checkCancelled)) {
       if (definition instanceof RelationshipDefinition relation) db.createRelationship(relation);
       else db.createDomain((ch.so.agi.filegdb.catalog.Domain) definition);
     }
@@ -173,7 +194,7 @@ final class Store {
   void drop(String name) throws IOException {
     if (edit == null) throw new IOException("Missing edit session");
     flush();
-    try (var db = FileGeodatabase.openWritable(path())) {
+    try (var db = FileGeodatabase.openWritable(path(), this::checkCancelled)) {
       db.dropStandalone(name);
     }
     invalidate();
@@ -182,7 +203,7 @@ final class Store {
   void create(TableDefinition def) throws IOException {
     if (edit == null) throw new IOException("Missing edit session");
     flush();
-    try (var db = FileGeodatabase.openWritable(path());
+    try (var db = FileGeodatabase.openWritable(path(), this::checkCancelled);
         var table = db.createTable(def)) {}
     invalidate();
   }
@@ -190,60 +211,57 @@ final class Store {
   void create(FeatureClassDefinition def) throws IOException {
     if (edit == null) throw new IOException("Missing edit session");
     flush();
-    try (var db = FileGeodatabase.openWritable(path());
+    try (var db = FileGeodatabase.openWritable(path(), this::checkCancelled);
         var table = db.createFeatureClass(def)) {}
     invalidate();
   }
 
   List<AttributeIndex> indexes(FileGdbTable table) throws IOException {
-    var pending = rebuild.get(table.name());
-    return pending == null ? AttributeIndex.read(table) : pending;
+    return AttributeIndex.read(table);
   }
 
   void index(String table, AttributeIndex ix) throws IOException {
     if (edit == null) throw new IOException("Missing edit session");
     flush();
-    ix.create(reader(table));
+    ix.create(reader(table), this::checkCancelled);
   }
 
-  // Only detach indexes in the private directory. Core rejects any remaining unknown ATX.
   private void prepareIndexes(String name) throws IOException {
     if (edit == null) throw new IOException("Missing edit session");
     var table = reader(name);
-    var known = AttributeIndex.read(table, true);
-    for (var ix : known) {
-      ix.validate(table.path());
-      Files.delete(ix.path(table.path()));
+    var columns = new HashMap<Integer, IntegerDelta>();
+    for (var index : AttributeIndex.read(table)) {
+      if (index.type() == FileGdbFieldType.STRING) continue;
+      int column = table.fields().indexOf(table.field(index.field()).orElseThrow());
+      columns.put(column, new IntegerDelta());
     }
-    if (!known.isEmpty()) rebuild.put(name, known);
+    lookups.put(name, columns);
   }
 
   private void flush() throws IOException {
+    finishWriters(true);
+  }
+
+  private void finishWriters(boolean persist) throws IOException {
     lookups.clear();
     invalidate();
     if (writer != null) {
       try {
-        writer.close();
+        if (persist) writer.close();
+        else writer.discard();
       } finally {
         writer = null;
         rows.clear();
         features.clear();
       }
     }
-    for (var entry : rebuild.entrySet()) {
-      try (var table = catalog().table(entry.getKey())) {
-        for (var index : entry.getValue()) index.rebuild(table);
-      }
-    }
-    rebuild.clear();
     catalog = null;
     dirty = false;
   }
 
   void finish(boolean commit) throws IOException {
     try (var active = edit) {
-      if (!commit) rebuild.clear();
-      flush();
+      finishWriters(commit);
       if (commit && active != null) active.commit();
     } finally {
       edit = null;

@@ -257,6 +257,10 @@ public final class FileGdbTable implements AutoCloseable, Iterable<FileGdbRow> {
     return new QueryResult(rows, indexed, read);
   }
 
+  /**
+   * Iterates live rows lazily in object ID order. Keep the table open while iterating.
+   * Read failures are wrapped in {@link UncheckedIOException}.
+   */
   @Override
   public Iterator<FileGdbRow> iterator() {
     return new RowIterator();

@@ -99,6 +99,11 @@ class LookupTest {
           assertEquals(size, lookups);
         }
       assertEquals(1, s.executeUpdate("update targets set tid=-1 where tid=42"));
+      var beforeDirty = c.unwrap(FileGdbDriver.Statistics.class);
+      assertEquals(List.of("obj42"), select(s, "select label from targets where tid=-1"));
+      assertEquals(List.of(), select(s, "select label from targets where tid=42"));
+      assertEquals(List.of("obj77"), select(s, "select label from targets where tid=77"));
+      assertEquals(2, c.unwrap(FileGdbDriver.Statistics.class).rowsRead() - beforeDirty.rowsRead());
       assertEquals(
           List.of("-1", "0", "1"), select(s, "select tid from targets where tid<2 order by tid"));
       c.commit();

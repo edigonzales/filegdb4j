@@ -1,6 +1,7 @@
 package ch.so.agi.filegdb.jdbc;
 
 import ch.so.agi.filegdb.geometry.*;
+import ch.so.agi.filegdb.index.AttributeIndex;
 import ch.so.agi.filegdb.table.*;
 import ch.so.agi.filegdb.write.*;
 import java.io.*;
@@ -380,7 +381,7 @@ final class NativeTable extends TableBase {
         Iterator<Long> candidates =
             indexed
                 ? ix.lookup(table.path(), lo, hi).iterator()
-                : pending ? store.matching(name, column, (long) lo) : null;
+                : pending ? store.matching(name, ix, column, (long) lo) : null;
         if (candidates != null) store.indexLookups++;
         long start = column == oid && lo != null ? Math.max(1, (long) lo) : 1;
         long stop =

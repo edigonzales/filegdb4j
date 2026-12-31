@@ -3,11 +3,6 @@ package ch.so.agi.filegdb.write;
 import ch.so.agi.filegdb.GdbException;
 import ch.so.agi.filegdb.geometry.CoordinatePrecision;
 import ch.so.agi.filegdb.geometry.FileGdbGeometry;
-import ch.so.agi.filegdb.geometry.FileGdbMultiPoint;
-import ch.so.agi.filegdb.geometry.FileGdbPart;
-import ch.so.agi.filegdb.geometry.FileGdbPoint;
-import ch.so.agi.filegdb.geometry.FileGdbPolygon;
-import ch.so.agi.filegdb.geometry.FileGdbPolyline;
 import ch.so.agi.filegdb.geometry.GeometryCodec;
 import ch.so.agi.filegdb.geometry.GeometryFieldDefinition;
 import ch.so.agi.filegdb.geometry.GeometryKind;
@@ -36,8 +31,8 @@ import java.util.UUID;
  * Creates and fills a {@code .gdbtable} file with its {@code .gdbtablx} row index.
  *
  * <p>Ported from GDAL OpenFileGDB ({@code filegdbtable_write.cpp}, {@code
- * filegdbtable_write_fields.cpp}). The writer supports sequential object ids, no free list, no
- * attribute indexes and no updates. Optional native spatial indexes are built at close. Fields must
+ * filegdbtable_write_fields.cpp}). The writer appends sequential IDs, replaces rows and preserves holes after deletion.
+ * GdbCreator maintains attribute indexes when the dataset writers close. Optional native spatial indexes are built at close. Fields must
  * be added before the first row is written.
  */
 public final class TableFileWriter implements AutoCloseable {
@@ -283,13 +278,7 @@ public final class TableFileWriter implements AutoCloseable {
   private long rowBufferMaxSize;
   private long bboxFileOffset = -1;
   private long gridResFileOffset = -1;
-  private double minX = Double.NaN;
-  private double minY = Double.NaN;
-  private double maxX = Double.NaN;
-  private double maxY = Double.NaN;
-  private double minZ = Double.NaN;
-  private double maxZ = Double.NaN;
-  private double minM = Double.NaN, maxM = Double.NaN;
+  private final TableExtent extent = new TableExtent();
   private byte[] blockMap = new byte[0];
 
   private TableFileWriter(
@@ -599,13 +588,7 @@ public final class TableFileWriter implements AutoCloseable {
         buffer.varUInt(shape.length);
         buffer.bytes(shape);
         FileGdbGeometry stored = GeometryCodec.decode(shape, geometryField.geometry());
-        updateExtent(stored);
-        ch.so.agi.filegdb.geometry.Envelope bounds =
-            ch.so.agi.filegdb.geometry.GeometryBounds.of(stored);
-        if (bounds != null) {
-          include(new FileGdbPoint(bounds.xMin(), bounds.yMin()));
-          include(new FileGdbPoint(bounds.xMax(), bounds.yMax()));
-        }
+        extent.add(stored);
         if (field.nullable()) {
           clearBit(mask, nullableIndex);
           nullableIndex++;
@@ -787,61 +770,11 @@ public final class TableFileWriter implements AutoCloseable {
   }
 
   private void scanExtent(ch.so.agi.filegdb.table.FileGdbTableFile source) throws IOException {
-      minX = minY = maxX = maxY = minZ = maxZ = minM = maxM = Double.NaN;
-      // Scan stored geometries: missing/stale source extents must not lose old features.
-      for (long i = 0; i < totalRecordCount; i++) {
-        cancellation.run();
-        Object[] row = source.readRow(i);
-        if (row != null && row[geometryFieldIndex] instanceof FileGdbGeometry) {
-          FileGdbGeometry g = (FileGdbGeometry) row[geometryFieldIndex];
-          updateExtent(g);
-          ch.so.agi.filegdb.geometry.Envelope b =
-              ch.so.agi.filegdb.geometry.GeometryBounds.of(g);
-          if (b != null) {
-            include(new FileGdbPoint(b.xMin(), b.yMin()));
-            include(new FileGdbPoint(b.xMax(), b.yMax()));
-          }
-        }
-      }
-  }
-
-  private void updateExtent(FileGdbGeometry geometry) {
-    if (geometry instanceof FileGdbPoint) {
-      include((FileGdbPoint) geometry);
-    } else if (geometry instanceof FileGdbMultiPoint) {
-      for (FileGdbPoint point : ((FileGdbMultiPoint) geometry).points()) {
-        include(point);
-      }
-    } else if (geometry instanceof FileGdbPolyline) {
-      for (FileGdbPart part : ((FileGdbPolyline) geometry).parts()) {
-        for (FileGdbPoint point : part.points()) {
-          include(point);
-        }
-      }
-    } else if (geometry instanceof FileGdbPolygon) {
-      for (FileGdbPart part : ((FileGdbPolygon) geometry).parts()) {
-        for (FileGdbPoint point : part.points()) {
-          include(point);
-        }
-      }
-    }
-  }
-
-  private void include(FileGdbPoint point) {
-    if (Double.isNaN(point.x()) || Double.isNaN(point.y())) {
-      return;
-    }
-    minX = Double.isNaN(minX) ? point.x() : Math.min(minX, point.x());
-    minY = Double.isNaN(minY) ? point.y() : Math.min(minY, point.y());
-    maxX = Double.isNaN(maxX) ? point.x() : Math.max(maxX, point.x());
-    maxY = Double.isNaN(maxY) ? point.y() : Math.max(maxY, point.y());
-    if (point.m() != null && Double.isFinite(point.m())) {
-      minM = Double.isNaN(minM) ? point.m() : Math.min(minM, point.m());
-      maxM = Double.isNaN(maxM) ? point.m() : Math.max(maxM, point.m());
-    }
-    if (point.z() != null && Double.isFinite(point.z())) {
-      minZ = Double.isNaN(minZ) ? point.z() : Math.min(minZ, point.z());
-      maxZ = Double.isNaN(maxZ) ? point.z() : Math.max(maxZ, point.z());
+    extent.reset();
+    for (long i = 0; i < totalRecordCount; i++) {
+      cancellation.run();
+      Object[] row = source.readRow(i);
+      if (row != null && row[geometryFieldIndex] instanceof FileGdbGeometry g) extent.add(g);
     }
   }
 
@@ -1007,19 +940,19 @@ public final class TableFileWriter implements AutoCloseable {
     sizes.i64(offsetFieldDesc);
     writeFully(table, 24, sizes.toByteArray());
 
-    if (bboxFileOffset >= 0 && (recomputeExtent || !Double.isNaN(minX))) {
+    if (bboxFileOffset >= 0 && (recomputeExtent || !Double.isNaN(extent.minX))) {
       BinaryBuffer bbox = new BinaryBuffer(32);
-      bbox.f64(minX);
-      bbox.f64(minY);
-      bbox.f64(maxX);
-      bbox.f64(maxY);
+      bbox.f64(extent.minX);
+      bbox.f64(extent.minY);
+      bbox.f64(extent.maxX);
+      bbox.f64(extent.maxY);
       if (hasZ) {
-        bbox.f64(Double.isNaN(minZ) ? 0 : minZ);
-        bbox.f64(Double.isNaN(maxZ) ? 0 : maxZ);
+        bbox.f64(Double.isNaN(extent.minZ) ? 0 : extent.minZ);
+        bbox.f64(Double.isNaN(extent.maxZ) ? 0 : extent.maxZ);
       }
       if (hasM) {
-        bbox.f64(minM);
-        bbox.f64(maxM);
+        bbox.f64(extent.minM);
+        bbox.f64(extent.maxM);
       }
       writeFully(table, bboxFileOffset, bbox.toByteArray());
     }
@@ -1068,12 +1001,16 @@ public final class TableFileWriter implements AutoCloseable {
 
   @Override
   public void close() throws IOException {
+    finish(true);
+  }
+
+  void finish(boolean persist) throws IOException {
     if (closed) {
       return;
     }
     closed = true;
     try {
-      if (fieldsWritten && changed) {
+      if (persist && fieldsWritten && changed) {
         cancellation.run();
         if (recomputeExtent) {
           try (ch.so.agi.filegdb.table.FileGdbTableFile current =

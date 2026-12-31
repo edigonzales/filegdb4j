@@ -46,6 +46,7 @@ public final class FileGeodatabase implements AutoCloseable {
     this.creator = creator;
   }
 
+  /** Opens a read-only catalog snapshot. Close each table separately before closing the database. */
   public static FileGeodatabase open(Path directory) throws IOException {
     Path normalized = directory.toAbsolutePath().normalize();
     return new FileGeodatabase(normalized, GdbCatalog.open(normalized), null);
@@ -84,26 +85,37 @@ public final class FileGeodatabase implements AutoCloseable {
     return openWritable(normalized, () -> {});
   }
 
-  static FileGeodatabase openWritable(Path directory, Runnable cancellation) throws IOException {
+  /** Opens a private working copy for editing. The callback may abort long operations. */
+  public static FileGeodatabase openWritable(Path directory, Runnable cancellation) throws IOException {
     return new FileGeodatabase(
         directory, GdbCatalog.open(directory), GdbCreator.openExisting(directory, cancellation));
   }
 
+  /**
+   * Appends to a supported feature class. Existing SPX and ATX indexes are maintained on close.
+   * Close the writer before committing the owning edit session. Discard the edit on error.
+   */
   public GdbFeatureWriter appendFeatures(String name, boolean createSpatialIndex)
       throws IOException {
     if (creator == null) throw new IllegalStateException("File geodatabase is not writable");
     return creator.appendFeatures(name, createSpatialIndex);
   }
 
+  /** Checks editing rules and physical indexes without modifying the dataset. */
   public void validateAppend(String name) throws IOException {
     GdbCreator.checkAppendSupport(catalog, requireDataset(name), () -> {});
   }
 
+  /**
+   * Opens a plain table for append. Attribute indexes are rebuilt when the database closes.
+   * Close the writer before committing the owning edit session. Discard the edit on error.
+   */
   public GdbTableWriter appendRows(String name) throws IOException {
     if (creator == null) throw new IllegalStateException("File geodatabase is not writable");
     return creator.appendRows(name);
   }
 
+  /** Returns whether this instance was opened for editing. */
   public boolean isWritable() {
     return creator != null;
   }
@@ -151,6 +163,7 @@ public final class FileGeodatabase implements AutoCloseable {
     creator.dropStandalone(name);
   }
 
+  /** Returns the directory used by this instance, private to the session during an edit. */
   public Path path() {
     return directory;
   }
@@ -199,6 +212,7 @@ public final class FileGeodatabase implements AutoCloseable {
     return catalog.relationships();
   }
 
+  /** Opens a feature class. The caller owns its file handles. */
   public FileGdbTable featureClass(String name) throws IOException {
     Dataset dataset = requireDataset(name);
     if (!dataset.isFeatureClass()) {
@@ -207,6 +221,7 @@ public final class FileGeodatabase implements AutoCloseable {
     return new FileGdbTable(dataset, DefinitionXml.fieldInfo(dataset.definition()), catalog);
   }
 
+  /** Opens a dataset. Close its table after consuming all lazy row iterators. */
   public FileGdbTable table(String name) throws IOException {
     Dataset dataset = requireDataset(name);
     return new FileGdbTable(dataset, DefinitionXml.fieldInfo(dataset.definition()), catalog);
@@ -218,6 +233,18 @@ public final class FileGeodatabase implements AutoCloseable {
         .orElseThrow(() -> new IllegalArgumentException("Dataset not found: " + name));
   }
 
+  /**
+   * Releases pending writers without syncing data or rebuilding indexes.
+   * Only use on a private copy being discarded. This does not undo in-place edits.
+   */
+  public void discard() throws IOException {
+    if (creator != null) creator.discard();
+  }
+
+  /**
+   * Finishes writers and rebuilds affected indexes. An edit session still needs an explicit
+   * commit. On failure discard the session and reopen the last committed catalog.
+   */
   @Override
   public void close() throws IOException {
     if (creator != null) {

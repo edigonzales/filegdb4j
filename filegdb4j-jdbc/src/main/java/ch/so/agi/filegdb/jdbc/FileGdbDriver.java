@@ -267,15 +267,35 @@ final class Session implements InvocationHandler {
                     case "getDriverMajorVersion" -> 0;
                     case "getDriverMinorVersion" -> 1;
                     case "getDriverName" -> "filegdb4j";
-                    case "supportsSavepoints" -> false;
+                    case "getDatabaseProductVersion" -> "FileGDB (format version unspecified)";
+                    case "getDatabaseMajorVersion", "getDatabaseMinorVersion" -> 0;
+                    case "isReadOnly" -> store.readOnly;
+                    case "supportsTransactions",
+                        "supportsDataDefinitionAndDataManipulationTransactions" ->
+                        true;
+                    case "supportsSavepoints",
+                        "supportsAlterTableWithAddColumn",
+                        "supportsAlterTableWithDropColumn",
+                        "supportsStoredProcedures",
+                        "supportsStoredFunctionsUsingCallSyntax",
+                        "supportsMultipleResultSets",
+                        "supportsDataManipulationTransactionsOnly",
+                        "dataDefinitionCausesTransactionCommit",
+                        "dataDefinitionIgnoredInTransactions",
+                        "supportsNamedParameters",
+                        "supportsSchemasInTableDefinitions",
+                        "supportsCatalogsInTableDefinitions",
+                        "supportsIntegrityEnhancementFacility",
+                        "supportsANSI92FullSQL" ->
+                        false;
                     case "getURL" -> FileGdbDriver.PREFIX + store.target;
                     case "unwrap", "isWrapperFor" -> wrapper(obj, op.getName(), a);
                     default -> call(meta, op, a);
                   });
         case "prepareStatement", "createStatement":
           boolean prepared = method.equals("prepareStatement");
-          String text = prepared ? (String) args[0] : null;
-          if (prepared) args[0] = translate(text);
+          FileGdbSql text = prepared ? FileGdbSql.parse((String) args[0]) : null;
+          if (prepared) args[0] = text.sql();
           var handler = new Execution(call(sql, m, args), text);
           return prepared
               ? proxy(PreparedStatement.class, handler)
@@ -286,23 +306,6 @@ final class Session implements InvocationHandler {
     } catch (IOException e) {
       throw new SQLException(e.getMessage(), e);
     }
-  }
-
-  private static String translate(String text) throws SQLException {
-    String statement = text.strip().replaceFirst(";\\s*$", "");
-    char quote = 0;
-    for (int i = 0; i < statement.length(); i++) {
-      char ch = statement.charAt(i);
-      if (quote != 0) {
-        if (ch == quote) quote = 0;
-      } else if (ch == 39 || ch == '"') quote = ch;
-      else if (ch == ';') throw new SQLFeatureNotSupportedException("Multiple commands");
-    }
-    if (statement.matches("(?is)DROP\\s+TABLE\\s+.*")) return statement;
-    if (statement.matches("(?is)CREATE\\s+TABLE\\s+.*")) return statement + ENGINE;
-    if (!statement.matches("(?is)(SELECT|WITH|EXPLAIN|INSERT|UPDATE|DELETE|CREATE\\s+INDEX)\\b.*"))
-      throw new SQLFeatureNotSupportedException("Unsupported FileGDB statement");
-    return statement;
   }
 
   private static ResultSet rows(ResultSet delegate, Statement statement) {
@@ -318,9 +321,9 @@ final class Session implements InvocationHandler {
 
   private final class Execution implements InvocationHandler {
     final Object statement;
-    final String prepared;
+    final FileGdbSql prepared;
 
-    Execution(Object statement, String prepared) {
+    Execution(Object statement, FileGdbSql prepared) {
       this.statement = statement;
       this.prepared = prepared;
     }
@@ -331,21 +334,19 @@ final class Session implements InvocationHandler {
       if (method.equals("unwrap") || method.equals("isWrapperFor")) return wrapper(p, method, args);
       if (method.equals("addBatch") && prepared == null)
         throw new SQLFeatureNotSupportedException("Use prepared batch");
+      if (method.equals("cancel")) store.cancel(statement);
       if (!method.startsWith("execute")) {
         Object result = call(statement, m, args);
         return result instanceof ResultSet r ? rows(r, (Statement) p) : result;
       }
       if (prepared == null && (args == null || args.length == 0))
         throw new SQLFeatureNotSupportedException("Use prepared batch");
-      String text = prepared != null ? prepared : (String) args[0];
+      String text = prepared != null ? prepared.sql() : (String) args[0];
       if (failed && !text.strip().equalsIgnoreCase("rollback"))
         throw new SQLException("Rollback required", "25000");
-      boolean writing =
-          text.toUpperCase(Locale.ROOT).contains("FINAL TABLE (UPDATE ")
-              || !text.stripLeading().matches("(?is)(SELECT|WITH|EXPLAIN)\\b.*");
       try {
-        String command = text.strip().replaceFirst(";\\s*$", "").toUpperCase(Locale.ROOT);
         if (prepared == null && method.equals("execute")) {
+          String command = text.strip().replaceFirst(";\\s*$", "").toUpperCase(Locale.ROOT);
           if (command.equals("BEGIN")) {
             connection.setAutoCommit(false);
             return false;
@@ -359,16 +360,18 @@ final class Session implements InvocationHandler {
             return false;
           }
         }
-        if (prepared == null) args[0] = translate(text);
-        if (writing) {
+        FileGdbSql plan = prepared == null ? FileGdbSql.parse(text) : prepared;
+        if (prepared == null) args[0] = plan.sql();
+        store.executing(statement);
+        if (plan.writes()) {
           store.begin(false);
-          if (command.startsWith("CREATE") || command.startsWith("DROP")) schemaChanged = true;
+          schemaChanged |= plan.changesSchema();
         }
         FileGdbEngine.ACTIVE.set(store);
         Object result = call(statement, m, args);
         store.refresh();
-        if (auto && writing) finish(true);
-        if (auto && !writing) store.invalidate();
+        if (auto && plan.writes()) finish(true);
+        if (auto && !plan.writes()) store.invalidate();
         return result instanceof ResultSet r ? rows(r, (Statement) p) : result;
       } catch (Throwable e) {
         failed = true;
@@ -379,9 +382,12 @@ final class Session implements InvocationHandler {
             e.addSuppressed(cleanup);
           }
         }
+        if (e instanceof java.util.concurrent.CancellationException)
+          throw new SQLException("FileGDB operation cancelled", "57014", e);
         if (e instanceof IOException) throw new SQLException(e.getMessage(), e);
         throw e;
       } finally {
+        store.executing(null);
         FileGdbEngine.ACTIVE.remove();
       }
     }

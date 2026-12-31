@@ -125,9 +125,6 @@ class public final class ch.so.agi.filegdb.geometry.GeometryBounds
 class public final class ch.so.agi.filegdb.geometry.GeometryCodec
   public static byte[] encode(ch.so.agi.filegdb.geometry.FileGdbGeometry, ch.so.agi.filegdb.geometry.GeometryFieldDefinition);
   public static ch.so.agi.filegdb.geometry.FileGdbGeometry decode(byte[], ch.so.agi.filegdb.geometry.GeometryFieldDefinition);
-class final class ch.so.agi.filegdb.geometry.GeometryCodec$Buffer
-class final class ch.so.agi.filegdb.geometry.GeometryCodec$Cursor
-class final class ch.so.agi.filegdb.geometry.GeometryCodec$Delta
 class public final class ch.so.agi.filegdb.geometry.GeometryFieldDefinition
   public boolean hasM();
   public boolean hasZ();
@@ -162,3 +159,8 @@ class public final class ch.so.agi.filegdb.geometry.GeometryKind extends java.la
   public static final ch.so.agi.filegdb.geometry.GeometryKind NONE;
   public static final ch.so.agi.filegdb.geometry.GeometryKind POINT;
   public static final ch.so.agi.filegdb.geometry.GeometryKind POLYGON;
+class public final class ch.so.agi.filegdb.geometry.GeometryMeasures
+  public double length();
+  public double signedArea();
+  public static ch.so.agi.filegdb.geometry.GeometryMeasures of(ch.so.agi.filegdb.geometry.FileGdbGeometry);
+  public static ch.so.agi.filegdb.geometry.GeometryMeasures of(ch.so.agi.filegdb.geometry.FileGdbPart);

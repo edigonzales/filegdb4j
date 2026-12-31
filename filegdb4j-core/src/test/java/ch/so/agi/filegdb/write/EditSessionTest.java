@@ -394,4 +394,35 @@ class EditSessionTest {
       }
     }
   }
+
+  @Test
+  void copyIsPrivateAndDetectsSameLengthEditsWithRestoredTimestamp() throws Exception {
+    Path dir = create();
+    Path source = Files.writeString(dir.resolve("payload"), "source");
+    var timestamp = Files.getLastModifiedTime(source);
+    try (var edit = FileGeodatabase.edit(dir)) {
+      var staged = edit.database().path().resolve("payload");
+      assertThat(Files.isSameFile(staged, source)).isFalse();
+      Files.writeString(source, "edited");
+      Files.setLastModifiedTime(source, timestamp);
+      assertThat(Files.readString(staged)).isEqualTo("source");
+      assertThatThrownBy(edit::commit).hasMessageContaining("changed during editing");
+    }
+    assertThat(Files.readString(source)).isEqualTo("edited");
+  }
+
+  @Test
+  void cancellationWhileCopyingLeavesOriginalAndReleasesLock() throws Exception {
+    Path dir = create();
+    Path source = Files.write(dir.resolve("payload"), new byte[1024 * 1024]);
+    Path copy = directory.resolve(".test.gdb.filegdb4j-work.gdb").resolve("payload");
+    assertThatThrownBy(() -> FileGdbEditSession.open(dir, false, () -> {
+      if (copy.toFile().length() > 0) throw new java.util.concurrent.CancellationException();
+    })).isInstanceOf(java.util.concurrent.CancellationException.class);
+    assertThat(Files.size(source)).isEqualTo(1024 * 1024);
+    assertThat(copy.getParent()).doesNotExist();
+    try (var retry = FileGeodatabase.edit(dir)) {
+      retry.commit();
+    }
+  }
 }

@@ -42,7 +42,10 @@ Use explicit insert column lists and omit the generated OBJECTID. Supported oper
 SELECT, joins, grouping, paging, prepared DML batches, CREATE TABLE, CREATE INDEX and DROP TABLE
 for standalone datasets. One command per execution. Savepoints, ALTER TABLE, DROP INDEX,
 stored procedures and general JDBC conformance are outside this version.
-Use `getPrimaryKeys` and `getIndexInfo` for physical keys. Other metadata may reflect H2 capabilities.
+Use `getPrimaryKeys` and `getIndexInfo` for physical keys. Metadata reports transactional
+DDL, no implicit DDL commit and no ALTER TABLE or savepoints. Product version is
+unspecified since individual tables can use different format revisions. Other metadata
+may reflect H2 capabilities.
 Avoid relying on SQL constraints beyond physical nullability, type checks and assigned domains.
 Use `connection.unwrap(FileGdbCatalog.class)` for domains and simple or explicitly mapped
 relationship classes. A field uses `VARCHAR(10) COMMENT 'DOMAIN:LandUse'` after registering LandUse.
@@ -68,11 +71,33 @@ same name remain distinct. Managed GlobalIDs and editor tracking prevent editing
 
 Attribute indexes use single-column v1 ATX for INT16, INT32, INT64 and text. Use ASCII index names
 of up to 16 characters starting with a letter. Equality lookups recheck text prefix candidates.
-For a modified table, the first integer equality probe builds a transaction-local map of
-keys to object IDs. Subsequent changes update this map until flush or rollback. Text and range
-queries on modified tables use scans. Rebuilds sort keys in memory at flush time, with up to
-four tree levels. Candidate lists also need heap. Unsupported index variants can prevent edits.
+For integer equality on modified tables the driver combines the previous ATX entries with
+uncommitted changes. After 65,536 tracked additions and removals per column, queries use a
+scan until flush. Text and range predicates on modified tables also use scans. Core rebuilds
+indexes at writer finalization using 8,192-entry sorted runs, up to 32 concurrent input streams
+and one buffered page per level (maximum depth four). Temporary files require space beside
+the table. Candidate lists still need heap. Unknown or missing ATX files prevent editing.
 Inspect physical access counts with `connection.unwrap(FileGdbDriver.Statistics.class)`.
+
+## Transaction behaviour
+
+| Operation | FileGDB behaviour |
+| --- | --- |
+| Read-only SELECT or plain EXPLAIN | No new workspace |
+| First write, including a data change delta table | Acquire the writer lock and copy the directory unless already staged |
+| Successful auto-commit write | Finalize writers, validate the source, publish the workspace |
+| Manual execution failure | Require rollback before another operation |
+| DDL rollback | Discard staged files, refresh the H2 catalog and recreate statements |
+| Close with pending writes | Discard the workspace |
+| Interrupted directory swap | Recover from the journal on the next writable open |
+
+SQL classification ignores comments, quoted identifiers and literals. The lexer identifies
+data changes before H2 opens any cursors. H2 performs SQL parsing and planning.
+Call `Statement.cancel()` from a second thread to request cancellation during lock waits,
+copying or index maintenance. After the journal is prepared the swap must finish or recover.
+Closing writers seals the private workspace. The driver can then reuse unchanged files via
+hard links when supported. Otherwise it syncs the copies. All mutable files remain private
+while editing. For bulk jobs use one explicit transaction per logical job.
 
 ## Verification and dependencies
 

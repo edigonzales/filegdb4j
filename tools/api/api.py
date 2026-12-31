@@ -30,6 +30,7 @@ MODULE_JARS = (
     ("geometry", "filegdb4j-geometry"),
     ("core", "filegdb4j-core"),
     ("jts", "filegdb4j-jts"),
+    ("jdbc", "filegdb4j-jdbc"),
 )
 
 
@@ -68,7 +69,7 @@ def dump_jar(jar: str) -> list[str]:
             text=True,
         )
         if result.returncode != 0:
-            continue
+            raise RuntimeError(f"Cannot inspect {name}: {result.stderr}")
         declaration = None
         members: list[str] = []
         for raw in result.stdout.splitlines():
@@ -82,7 +83,7 @@ def dump_jar(jar: str) -> list[str]:
                 continue
             if declaration is not None:
                 members.append(normalize_line(line))
-        if declaration is None:
+        if declaration is None or not declaration.startswith("public "):
             continue
         lines.append("class " + declaration)
         for member in sorted(members):
@@ -90,12 +91,26 @@ def dump_jar(jar: str) -> list[str]:
     return lines
 
 
+def signatures(lines: list[str]) -> set[str]:
+    """Keep each member attached to its declaring class, including common overloads."""
+    owner = None
+    result: set[str] = set()
+    for line in lines:
+        if line.startswith("class "):
+            owner = line if line.startswith("class public ") else None
+            if owner:
+                result.add(owner)
+        elif owner:
+            result.add(f"{owner} :: {line.strip()}")
+    return result
+
+
 def compare(baseline: dict[str, list[str]], current: dict[str, list[str]]) -> list[str]:
     problems: list[str] = []
     for module, expected in baseline.items():
         actual = current.get(module, [])
-        expected_set = set(expected)
-        actual_set = set(actual)
+        expected_set = signatures(expected)
+        actual_set = signatures(actual)
         if not actual:
             problems.append(f"{module}: no API dumped (missing jar?)")
             continue

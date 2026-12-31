@@ -119,7 +119,10 @@ the selected repository. Pull requests only run verification.
 | SOGEO | `SOGEO_MAVEN_USERNAME`, `SOGEO_MAVEN_PASSWORD` | `sogeoSnapshotsUsername`, `sogeoSnapshotsPassword` |
 
 Use `./gradlew publishSnapshots --dry-run` to inspect both targets without uploading.
-Use `./gradlew verifyApiCompatibility` before changing the libraries consumed by Hop.
+Use `./gradlew verifyApiCompatibility` to check all four published APIs against
+the previous snapshot. This compares public signatures per declaring class.
+The Hop exporter requires Core, Geometry and JTS. It can append rows to
+supported JDBC-indexed datasets without H2.
 The JDBC driver is tested separately.
 
 Tests that need reference data or the GDAL command line tools are skipped when
@@ -302,7 +305,10 @@ all attribute values; applying defaults and checking domain membership remain ca
 responsibilities. Existing spatial indexes are rebuilt from all stored geometries;
 `false` only suppresses creation of a missing index. Empty appends leave data unchanged.
 
-The core append API rejects attribute indexes. Managed GlobalIDs, subtypes, attribute
+Core and JDBC maintain single-column v1 attribute indexes for INT16, INT32,
+INT64 and text. This includes the append API used by Hop. An unknown, missing
+or unsupported ATX file blocks the edit. Index creation through SQL still requires JDBC.
+Managed GlobalIDs, subtypes, attribute
 rules, attachments, controller memberships and complex relationships on edited datasets
-are rejected. Unmodified datasets are copied unchanged. Use the JDBC module for indexed updates and deletes. Registered area and length fields are calculated from the stored geometry. Equivalent existing
+are rejected. Unmodified datasets are copied unchanged. JDBC supports indexed updates and deletes. Registered area and length fields are calculated from the stored geometry. Equivalent existing
 domains and relationships can be reused; conflicting definitions are rejected.

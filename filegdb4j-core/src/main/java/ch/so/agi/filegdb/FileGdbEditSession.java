@@ -7,7 +7,6 @@ import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
 import java.util.*;
 import java.util.stream.Stream;
 
@@ -18,7 +17,7 @@ public final class FileGdbEditSession implements AutoCloseable {
   private FileChannel lockChannel;
   private FileLock lock;
   private FileGeodatabase database;
-  private Map<String, String> original;
+  private DirectorySnapshot original;
   private boolean committed, closed;
 
   public static FileGdbEditSession open(Path target, boolean create, Runnable cancellation)
@@ -98,11 +97,7 @@ public final class FileGdbEditSession implements AutoCloseable {
         database = FileGeodatabase.create(work);
       } else {
         rejectForeignLocks();
-        original = fingerprint(target, cancellation);
-        copy(target, work, cancellation);
-        if (!original.equals(fingerprint(work, cancellation))
-            || !original.equals(fingerprint(target, cancellation)))
-          throw new IOException("FileGDB changed while copying: " + target);
+        original = DirectorySnapshot.copy(target, work, cancellation);
         database = FileGeodatabase.openWritable(work, cancellation);
       }
     } catch (IOException | RuntimeException e) {
@@ -115,28 +110,38 @@ public final class FileGdbEditSession implements AutoCloseable {
     }
   }
 
+  /** Returns the private working database. Close all readers and writers before commit. */
   public FileGeodatabase database() {
-    if (closed) throw new IllegalStateException("Session closed");
+    if (closed || database == null) throw new IllegalStateException("Session closed");
     return database;
   }
 
+  /**
+   * Closes writers and publishes one complete directory. Discard the session on failure.
+   * Closing a session without committing rolls back its private changes.
+   */
   public void commit() throws IOException {
-    if (closed || committed) throw new IllegalStateException("Session already completed");
+    if (closed || committed || database == null) throw new IllegalStateException("Session already completed");
     cancellation.run();
-    database.close();
+    var closing = database;
     database = null;
+    closing.close();
     rejectForeignLocks();
-    if (original != null && !original.equals(fingerprint(target, cancellation)))
+    Set<Path> unchanged = new HashSet<>();
+    boolean identical = original != null && original.compare(work, unchanged);
+    if (original != null && !original.matches(target))
       throw new IOException("Original FileGDB changed during editing: " + target);
-    if (original != null && original.equals(fingerprint(work, cancellation))) {
+    if (identical) {
       remove(work);
       committed = true;
       return;
     }
-    // Flush every changed file before publishing the commit intent.
+    // After this point the workspace is sealed. Sync every new inode before publishing.
     try (Stream<Path> files = Files.walk(work)) {
       for (Path p : files.filter(Files::isRegularFile).toList()) {
         cancellation.run();
+        if (unchanged.contains(p) && DirectorySnapshot.reuse(target.resolve(work.relativize(p)), p))
+          continue;
         try (FileChannel c = FileChannel.open(p, StandardOpenOption.WRITE)) {
           c.force(true);
         }
@@ -217,59 +222,6 @@ public final class FileGdbEditSession implements AutoCloseable {
     }
   }
 
-  private static Map<String, String> fingerprint(Path root, Runnable cancellation)
-      throws IOException {
-    Map<String, String> values = new TreeMap<>();
-    try (Stream<Path> paths = Files.walk(root)) {
-      for (Path p : paths.toList()) {
-        cancellation.run();
-        if (Files.isSymbolicLink(p))
-          throw new IOException("Symbolic links inside FileGDB are unsupported: " + p);
-        String name = root.relativize(p).toString();
-        if (Files.isDirectory(p)) {
-          values.put(name, "directory");
-          continue;
-        }
-        try {
-          MessageDigest digest = MessageDigest.getInstance("SHA-256");
-          try (java.io.InputStream in = Files.newInputStream(p)) {
-            byte[] buffer = new byte[65536];
-            int n;
-            while ((n = in.read(buffer)) >= 0) {
-              cancellation.run();
-              digest.update(buffer, 0, n);
-            }
-          }
-          values.put(name, HexFormat.of().formatHex(digest.digest()));
-        } catch (java.security.NoSuchAlgorithmException e) {
-          throw new AssertionError(e);
-        }
-      }
-    }
-    return values;
-  }
-
-  private static void copy(Path root, Path target, Runnable cancellation) throws IOException {
-    try (Stream<Path> paths = Files.walk(root)) {
-      for (Path source : paths.toList()) {
-        cancellation.run();
-        Path dest = target.resolve(root.relativize(source));
-        if (Files.isDirectory(source)) Files.createDirectory(dest);
-        else
-          try (java.io.InputStream in = Files.newInputStream(source);
-              java.io.OutputStream out =
-                  Files.newOutputStream(dest, StandardOpenOption.CREATE_NEW)) {
-            byte[] buffer = new byte[65536];
-            int n;
-            while ((n = in.read(buffer)) >= 0) {
-              cancellation.run();
-              out.write(buffer, 0, n);
-            }
-          }
-      }
-    }
-  }
-
   private static void remove(Path root) throws IOException {
     if (!Files.exists(root)) return;
     try (Stream<Path> paths = Files.walk(root)) {
@@ -284,7 +236,7 @@ public final class FileGdbEditSession implements AutoCloseable {
     closed = true;
     IOException error = null;
     try {
-      if (database != null) database.close();
+      if (database != null) database.discard();
     } catch (IOException | RuntimeException e) {
       error = new IOException("Cannot close edit workspace", e);
     }
