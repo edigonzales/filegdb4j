@@ -18,69 +18,76 @@ final class DirectorySnapshot {
     this.cancellation = cancellation;
   }
 
-  static DirectorySnapshot copy(Path source, Path work, Runnable cancellation) throws IOException {
+  /** Only directories are mirrored initially. Files remain read-only in the original. */
+  static DirectorySnapshot capture(Path source, Path work, Runnable cancellation)
+      throws IOException {
     var snapshot = new DirectorySnapshot(cancellation);
     try (var paths = Files.walk(source)) {
       for (var file : paths.toList()) {
         snapshot.check(file);
         Path relative = source.relativize(file);
-        Path dest = work.resolve(relative);
         if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
-          Files.createDirectory(dest);
+          Files.createDirectory(work.resolve(relative));
           snapshot.entries.put(relative, DIRECTORY);
         } else {
-          try (var out = Files.newOutputStream(dest, StandardOpenOption.CREATE_NEW)) {
-            snapshot.entries.put(relative, snapshot.digest(file, out));
-          }
+          snapshot.entries.put(relative, snapshot.digest(file, OutputStream.nullOutputStream()));
         }
       }
     }
-    if (!snapshot.matches(source))
-      throw new IOException("FileGDB changed while copying: " + source);
     return snapshot;
   }
 
-  boolean matches(Path root) throws IOException {
-    return compare(root, null);
+  Set<Path> files() {
+    var files = new HashSet<Path>();
+    entries.forEach(
+        (path, hash) -> {
+          if (hash != DIRECTORY) files.add(path);
+        });
+    return files;
   }
 
-  /** Compare the sealed workspace and identify reusable files. Deleted paths count as changes. */
-  boolean compare(Path work, Set<Path> unchanged) throws IOException {
+  /** Never leave a partial copy where a retry could mistake it for a private file. */
+  void copyVerified(Path relative, Path source, Path dest) throws IOException {
+    var out = Files.newOutputStream(dest, StandardOpenOption.CREATE_NEW);
+    try (out) {
+      if (!Arrays.equals(entries.get(relative), digest(source, out)))
+        throw new IOException("Original FileGDB changed during editing: " + source);
+    } catch (IOException | RuntimeException e) {
+      try {
+        Files.delete(dest);
+      } catch (IOException cleanup) {
+        e.addSuppressed(cleanup);
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Compare just the private files and directory tree. The inherited files are verified separately.
+   */
+  boolean matches(Path root, Set<Path> inherited) throws IOException {
     boolean identical = true;
-    try (var paths = Files.walk(work)) {
+    try (var paths = Files.walk(root)) {
       var files = paths.toList();
-      if (files.size() != entries.size()) identical = false;
+      if (files.size() + inherited.size() != entries.size()) identical = false;
       for (Path file : files) {
         check(file);
-        if (!identical && unchanged == null) return false;
-        var expected = entries.get(work.relativize(file));
+        Path relative = root.relativize(file);
+        if (inherited.contains(relative))
+          throw new IOException("Unexpected file in private workspace: " + file);
+        if (!identical) continue;
+        var expected = entries.get(relative);
         if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
-          if (expected != DIRECTORY) identical = false;
-        } else if (expected != null
-            && expected != DIRECTORY
-            && Arrays.equals(expected, digest(file, OutputStream.nullOutputStream()))) {
-          if (unchanged != null) unchanged.add(file);
-        } else identical = false;
+          identical = expected == DIRECTORY;
+        } else {
+          identical =
+              expected != null
+                  && expected != DIRECTORY
+                  && Arrays.equals(expected, digest(file, OutputStream.nullOutputStream()));
+        }
       }
     }
     return identical;
-  }
-
-  // Only after closing all writers may an unchanged component reuse the durable
-  // original inode. On filesystems without hard links keep and sync the copy.
-  static boolean reuse(Path source, Path copy) throws IOException {
-    Path link = copy.resolveSibling(".filegdb4j-" + UUID.randomUUID());
-    try {
-      Files.createLink(link, source);
-    } catch (UnsupportedOperationException | IOException unavailable) {
-      return false;
-    }
-    try {
-      Files.move(link, copy, StandardCopyOption.REPLACE_EXISTING);
-      return true;
-    } finally {
-      Files.deleteIfExists(link);
-    }
   }
 
   private void check(Path file) throws IOException {

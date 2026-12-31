@@ -23,6 +23,26 @@ class TransactionTest {
   }
 
   @Test
+  void jdbcReopensTheOverlayWithoutMaterializingTheCatalog() throws Exception {
+    Path target = tmp.resolve("lazy.gdb");
+    Path work = tmp.resolve(".lazy.gdb.filegdb4j-work.gdb");
+    create(target, "old");
+    Path extra = Files.writeString(target.resolve("sidecar"), "untouched");
+    try (var c = connect(target, false); var s = c.createStatement()) {
+      c.setAutoCommit(false);
+      assertEquals(1, s.executeUpdate("update sample_row set label='next'"));
+      assertEquals(List.of("next"), select(s, "select label from sample_row"));
+      assertTrue(Files.exists(work.resolve("a00000009.gdbtable")));
+      assertFalse(Files.exists(work.resolve("sidecar")));
+      assertFalse(Files.exists(work.resolve("a00000001.gdbtable")));
+      c.rollback();
+      assertEquals(List.of("old"), select(s, "select label from sample_row"));
+      assertFalse(Files.exists(work));
+    }
+    assertEquals("untouched", Files.readString(extra));
+  }
+
+  @Test
   void recoveryBeforeCatalogOpen() throws Exception {
     for (String step : List.of("prepared", "between", "installed", "committed", "new")) {
       Path target = tmp.resolve(step + ".gdb");

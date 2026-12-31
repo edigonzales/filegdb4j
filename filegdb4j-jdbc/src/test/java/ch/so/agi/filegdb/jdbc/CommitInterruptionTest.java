@@ -33,7 +33,7 @@ final class CommitInterruptionTest {
 
   @Test
   void recoveryAfterProcessDeathDuringSwap() throws Exception {
-    for (String point : List.of("prepared", "between", "installed", "committed")) {
+    for (String point : List.of("assembled", "prepared", "between", "installed", "committed")) {
       Path target = tmp.resolve(point + ".gdb");
       TransactionTest.create(target, "old");
       String prefix = "." + target.getFileName() + ".filegdb4j-";
@@ -41,7 +41,7 @@ final class CommitInterruptionTest {
       Path work = tmp.resolve(prefix + "work.gdb");
       Path journal = tmp.resolve(prefix + "journal");
       interrupt(target, backup, journal, point);
-      assertTrue(Files.exists(journal), point);
+      assertEquals(!point.equals("assembled"), Files.exists(journal), point);
       try (var c = connect(target, false);
           var s = c.createStatement()) {
         assertEquals(
@@ -87,6 +87,15 @@ final class CommitInterruptionTest {
               stop.setSuspendPolicy(EventRequest.SUSPEND_ALL);
               stop.enable();
             }
+          }
+          if (event instanceof BreakpointEvent
+              && point.equals("assembled")
+              && !Files.exists(journal)
+              && Files.exists(
+                  target
+                      .resolveSibling("." + target.getFileName() + ".filegdb4j-work.gdb")
+                      .resolve("gdb"))) {
+            return;
           }
           if (event instanceof BreakpointEvent && Files.exists(journal)) {
             String current =

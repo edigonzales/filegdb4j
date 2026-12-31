@@ -289,14 +289,47 @@ try (var edit = FileGeodatabase.edit(Path.of("buildings.gdb"))) {
 }
 ```
 
-`FileGeodatabase.open()` remains read-only. `edit()` locks the canonical target path,
-copies the whole database to a sibling workspace and checks the original for changes
-before committing. Closing without commit discards the workspace. The directory
-replacement uses a backup and journal; the next edit recovers an interrupted replacement.
-This requires additional disk space and exclusive access: close ArcGIS, GDAL and other
-readers/writers first. It is not an atomic directory exchange for concurrent readers.
-Do not manually delete recovery backups or journals. The sibling lock file remains
-present; the operating-system lock, not its existence, indicates ownership.
+`FileGeodatabase.open()` remains read-only. On a trusted local filesystem, `edit()` locks
+the canonical target and takes a SHA-256 inventory of every component. The private
+sibling directory initially contains only the directory structure. Reads use the original
+until a writer opens that file. At that point the whole file is copied and verified.
+New files and entirely rebuilt indexes are written directly in the workspace. Removing an
+original hides its name from the edit. Closing without commit discards these changes.
+
+After all writers close, commit seals the view and syncs the private files. It completes
+the candidate with hard links to untouched files or with verified, synced copies where
+links are unavailable. The original inventory is checked again before publication.
+Budget space for each file opened for writing, sort runs and new indexes. Without hard
+links, allow room for a full copy at commit. Both inventory scans read the whole database.
+A byte-identical edit skips the directory swap.
+
+Use `edit.view()` to reopen catalogs or writers with Java NIO within the transaction.
+Keep paths on their session filesystem and close handles before commit. Converting a
+view to a native file or URI, or calling `edit.database().path()` for native access,
+materializes a complete private copy. A stringified path alone cannot represent the
+merged view. Hop and JDBC use the lazy view.
+
+Close external readers and writers first. A non-cooperating writer can affect reads
+during the edit. The digest check detects persistent changes, including changes with
+restored timestamps, but cannot exclude concurrent writes. Publication uses two atomic
+directory moves with a backup and journal. The next writable open recovers interrupted
+swaps. Concurrent readers may observe a gap between moves. This protocol covers process
+interruption and makes no guarantee against power loss. Keep recovery backups and journals
+in place. The adjacent lock file remains after the operating system releases the lock.
+
+To reproduce the space check, build the core and geometry jars and use a fresh disposable
+path with at least 6 GiB free. The last argument to `create` is the payload size in GiB.
+The update appends one row to a small table and checks an untouched binary table. The CSV
+columns are original bytes, private bytes after opening and after appending, then seconds
+for opening, appending and committing.
+
+```sh
+./gradlew :filegdb4j-core:jar :filegdb4j-geometry:jar
+cp="filegdb4j-core/build/libs/*:filegdb4j-geometry/build/libs/*"
+dir=$(mktemp -d)
+java -cp "$cp" tools/OverlayBenchmark.java create "$dir/sample.gdb" 1
+java -cp "$cp" tools/OverlayBenchmark.java update "$dir/sample.gdb"
+```
 
 Append preserves OBJECTIDs, deleted slots, field definitions and coordinate precision.
 Version-3 tables with 4/5/6-byte offsets and UTF-8/UTF-16 strings are supported. Field

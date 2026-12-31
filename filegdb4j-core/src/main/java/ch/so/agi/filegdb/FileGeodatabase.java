@@ -163,8 +163,13 @@ public final class FileGeodatabase implements AutoCloseable {
     creator.dropStandalone(name);
   }
 
-  /** Returns the directory used by this instance, private to the session during an edit. */
+  /**
+   * Returns a native directory. During an edit this materializes all remaining components
+   * as private copies. Use {@link FileGdbEditSession#view()} for lazy NIO access.
+   * @throws java.io.UncheckedIOException if materialization fails
+   */
   public Path path() {
+    if (directory instanceof EditPath path) return path.materialize();
     return directory;
   }
 

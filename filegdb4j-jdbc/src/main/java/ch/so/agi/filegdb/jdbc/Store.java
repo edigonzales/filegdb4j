@@ -101,7 +101,7 @@ final class Store {
   }
 
   Path path() {
-    return edit == null ? target : edit.database().path();
+    return edit == null ? target : edit.view();
   }
 
   FileGeodatabase catalog() throws IOException {

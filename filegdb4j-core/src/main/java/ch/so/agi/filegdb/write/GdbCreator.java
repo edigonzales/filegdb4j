@@ -53,13 +53,13 @@ public final class GdbCreator implements AutoCloseable {
           + "</DEWorkspace>";
 
   private final Path directory;
-  private final TableFileWriter systemCatalog;
-  private final TableFileWriter spatialRefs;
-  private final TableFileWriter items;
-  private final TableFileWriter itemRelationships;
-  private final TableFileWriter dbtune;
-  private final TableFileWriter itemTypes;
-  private final TableFileWriter itemRelationshipTypes;
+  private TableFileWriter systemCatalog;
+  private TableFileWriter spatialRefs;
+  private TableFileWriter items;
+  private TableFileWriter itemRelationships;
+  private TableFileWriter dbtune;
+  private TableFileWriter itemTypes;
+  private TableFileWriter itemRelationshipTypes;
   private final String rootGuid;
   private final String workspaceGuid;
   private final Set<String> spatialRefTexts = new HashSet<>();
@@ -112,36 +112,10 @@ public final class GdbCreator implements AutoCloseable {
             .map(i -> i.uuid().toString())
             .findFirst()
             .orElse("");
-    java.util.ArrayList<TableFileWriter> opened = new java.util.ArrayList<TableFileWriter>();
-    try {
-      for (int i = 1; i <= 7; i++) {
-        cancellation.run();
-        TableFileWriter writer =
-            TableFileWriter.append(
-                directory.resolve(GdbPaths.tableFileName(i)),
-                false,
-                java.util.Collections.emptyMap(),
-                cancellation);
-        writer.setCancellation(cancellation);
-        opened.add(writer);
-      }
-    } catch (Exception e) {
-      for (TableFileWriter w : opened)
-        try {
-          w.close();
-        } catch (Exception c) {
-          e.addSuppressed(c);
-        }
-      throw e;
+    // The row count includes deleted slots. Never reuse a dropped table number.
+    try (var catalog = ch.so.agi.filegdb.table.FileGdbTableFile.open(GdbPaths.tableFile(directory, 1))) {
+      nextTableNumber = Math.toIntExact(catalog.totalRecordCount() + 1);
     }
-    systemCatalog = opened.get(0);
-    dbtune = opened.get(1);
-    spatialRefs = opened.get(2);
-    items = opened.get(3);
-    itemTypes = opened.get(4);
-    itemRelationships = opened.get(5);
-    itemRelationshipTypes = opened.get(6);
-    nextTableNumber = Math.toIntExact(systemCatalog.totalRecordCount() + 1);
     for (ch.so.agi.filegdb.catalog.GdbItem item : existingCatalog.items()) {
       if (item.name() != null && !item.name().isEmpty())
         names.add(item.name().toLowerCase(Locale.ROOT));
@@ -153,6 +127,34 @@ public final class GdbCreator implements AutoCloseable {
         domainUuids.put(domain.name(), item.uuid().toString());
       }
     }
+  }
+
+  // Opening for append acquires writable channels and therefore copies both table files.
+  private TableFileWriter openSystem(int number) throws IOException {
+    cancellation.run();
+    var writer = TableFileWriter.append(GdbPaths.tableFile(directory, number), false, java.util.Map.of(), cancellation);
+    writer.setCancellation(cancellation);
+    return writer;
+  }
+
+  private TableFileWriter systemCatalog() throws IOException {
+    if (systemCatalog == null) systemCatalog = openSystem(1);
+    return systemCatalog;
+  }
+
+  private TableFileWriter spatialRefs() throws IOException {
+    if (spatialRefs == null) spatialRefs = openSystem(3);
+    return spatialRefs;
+  }
+
+  private TableFileWriter items() throws IOException {
+    if (items == null) items = openSystem(4);
+    return items;
+  }
+
+  private TableFileWriter itemRelationships() throws IOException {
+    if (itemRelationships == null) itemRelationships = openSystem(6);
+    return itemRelationships;
   }
 
   public GdbFeatureWriter appendFeatures(String name, boolean createSpatialIndex)
@@ -288,14 +290,14 @@ public final class GdbCreator implements AutoCloseable {
         .findFirst().orElseThrow(() -> new IOException("Missing catalog item")).uuid();
     long object = 0, link = 0;
     try (ch.so.agi.filegdb.table.FileGdbTableFile source =
-        ch.so.agi.filegdb.table.FileGdbTableFile.open(items.path())) {
+        ch.so.agi.filegdb.table.FileGdbTableFile.open(GdbPaths.tableFile(directory, 4))) {
       for (long i = 0; i < source.totalRecordCount(); i++) {
         Object[] row = source.readRow(i);
         if (row != null && uuid.equals(row[1])) object = i + 1;
       }
     }
     try (ch.so.agi.filegdb.table.FileGdbTableFile source =
-        ch.so.agi.filegdb.table.FileGdbTableFile.open(itemRelationships.path())) {
+        ch.so.agi.filegdb.table.FileGdbTableFile.open(GdbPaths.tableFile(directory, 6))) {
       for (long i = 0; i < source.totalRecordCount(); i++) {
         Object[] row = source.readRow(i);
         if (row == null || (!uuid.equals(row[2]) && !uuid.equals(row[3]))) continue;
@@ -317,9 +319,9 @@ public final class GdbCreator implements AutoCloseable {
         remove.add(file);
       }
     }
-    itemRelationships.deleteRow(link);
-    items.deleteRow(object);
-    systemCatalog.deleteRow(dataset.tableNumber());
+    itemRelationships().deleteRow(link);
+    items().deleteRow(object);
+    systemCatalog().deleteRow(dataset.tableNumber());
     for (Path file : remove) Files.delete(file);
   }
 
@@ -375,7 +377,7 @@ public final class GdbCreator implements AutoCloseable {
             .filter(java.util.Objects::nonNull)
             .distinct()
             .collect(java.util.stream.Collectors.toList()))
-      itemRelationships.writeRow(
+      itemRelationships().writeRow(
           new Object[] {
             Uuids.generate(), uuid, domainUuids.get(domain), DOMAIN_IN_DATASET_UUID, null, null
           },
@@ -430,7 +432,7 @@ public final class GdbCreator implements AutoCloseable {
       closeQuietly();
       throw e;
     }
-    this.nextTableNumber = (int) systemCatalog.totalRecordCount() + 1;
+    this.nextTableNumber = (int) systemCatalog().totalRecordCount() + 1;
   }
 
   public static GdbCreator create(Path directory) throws IOException {
@@ -484,14 +486,14 @@ public final class GdbCreator implements AutoCloseable {
       String layerGuid = Uuids.generate();
       addSpatialRef(geometry.wkt(), geometry.precision());
 
-      systemCatalog.writeRow(new Object[] {definition.name(), 0L}, null);
-      itemRelationships.writeRow(
+      systemCatalog().writeRow(new Object[] {definition.name(), 0L}, null);
+      itemRelationships().writeRow(
           new Object[] {Uuids.generate(), rootGuid, layerGuid, DATASET_IN_FOLDER_UUID, null, null},
           null);
 
-      String xml = DefinitionXmlWriter.featureClass(definition, (int) items.totalRecordCount() + 1);
+      String xml = DefinitionXmlWriter.featureClass(definition, (int) items().totalRecordCount() + 1);
       String physicalName = definition.name().toUpperCase(Locale.ROOT);
-      items.writeRow(
+      items().writeRow(
           new Object[] {
             layerGuid,
             FEATURE_CLASS_TYPE_UUID,
@@ -546,7 +548,7 @@ public final class GdbCreator implements AutoCloseable {
     String typeUuid = coded ? CODED_DOMAIN_TYPE_UUID : RANGE_DOMAIN_TYPE_UUID;
     String definitionXml = DefinitionXmlWriter.domain(domain);
     String uuid = Uuids.generate();
-    items.writeRow(
+    items().writeRow(
         new Object[] {
           uuid,
           typeUuid,
@@ -668,7 +670,7 @@ public final class GdbCreator implements AutoCloseable {
 
     String xml =
         DefinitionXmlWriter.relationship(
-            definition, (int) items.totalRecordCount() + 1, mappingTableOidName);
+            definition, (int) items().totalRecordCount() + 1, mappingTableOidName);
     long subtype;
     switch (definition.cardinality()) {
       case ONE_TO_ONE:
@@ -685,7 +687,7 @@ public final class GdbCreator implements AutoCloseable {
         break;
     }
     String uuid = Uuids.generate();
-    items.writeRow(
+    items().writeRow(
         new Object[] {
           uuid,
           RELATIONSHIP_TYPE_UUID,
@@ -705,14 +707,14 @@ public final class GdbCreator implements AutoCloseable {
         },
         null);
     names.add(definition.name().toLowerCase(Locale.ROOT));
-    itemRelationships.writeRow(
+    itemRelationships().writeRow(
         new Object[] {Uuids.generate(), rootGuid, uuid, DATASET_IN_FOLDER_UUID, null, 1L}, null);
-    itemRelationships.writeRow(
+    itemRelationships().writeRow(
         new Object[] {
           Uuids.generate(), originUuid, uuid, DATASETS_RELATED_THROUGH_UUID, null, null
         },
         null);
-    itemRelationships.writeRow(
+    itemRelationships().writeRow(
         new Object[] {
           Uuids.generate(), destinationUuid, uuid, DATASETS_RELATED_THROUGH_UUID, null, null
         },
@@ -737,13 +739,13 @@ public final class GdbCreator implements AutoCloseable {
       }
       table.writeFieldDescriptors();
       String uuid = Uuids.generate();
-      systemCatalog.writeRow(new Object[] {name, 0L}, null);
-      itemRelationships.writeRow(
+      systemCatalog().writeRow(new Object[] {name, 0L}, null);
+      itemRelationships().writeRow(
           new Object[] {Uuids.generate(), rootGuid, uuid, DATASET_IN_FOLDER_UUID, null, null},
           null);
       String xml =
-          DefinitionXmlWriter.table(name, definition.fields(), (int) items.totalRecordCount() + 1);
-      items.writeRow(
+          DefinitionXmlWriter.table(name, definition.fields(), (int) items().totalRecordCount() + 1);
+      items().writeRow(
           new Object[] {
             uuid,
             TABLE_TYPE_UUID,
@@ -777,7 +779,7 @@ public final class GdbCreator implements AutoCloseable {
   private void updateAppendedMetadata() throws IOException {
     if (existingCatalog == null || appended.isEmpty()) return;
     try (ch.so.agi.filegdb.table.FileGdbTableFile source =
-        ch.so.agi.filegdb.table.FileGdbTableFile.open(items.path())) {
+        ch.so.agi.filegdb.table.FileGdbTableFile.open(GdbPaths.tableFile(directory, 4))) {
       java.util.List<ch.so.agi.filegdb.table.FileGdbField> fields = source.fields();
       int nameIndex = -1, definitionIndex = -1;
       for (int i = 0; i < fields.size(); i++) {
@@ -797,7 +799,7 @@ public final class GdbCreator implements AutoCloseable {
                 .findFirst()
                 .orElseThrow(() -> new java.util.NoSuchElementException("dataset missing"));
         if (!writer.changed()) continue;
-        rejectAttributeIndexes(items.path());
+        rejectAttributeIndexes(GdbPaths.tableFile(directory, 4));
         try (ch.so.agi.filegdb.table.FileGdbTableFile table =
             ch.so.agi.filegdb.table.FileGdbTableFile.open(dataset.tableFile())) {
           row[definitionIndex] =
@@ -813,7 +815,7 @@ public final class GdbCreator implements AutoCloseable {
             source.geomFieldIndex() < 0
                 ? null
                 : (ch.so.agi.filegdb.geometry.FileGdbGeometry) row[source.geomFieldIndex()];
-        items.replaceRow(i + 1, values.toArray(), geometry);
+        items().replaceRow(i + 1, values.toArray(), geometry);
       }
     }
   }
@@ -864,6 +866,7 @@ public final class GdbCreator implements AutoCloseable {
             spatialRefs,
             dbtune,
             systemCatalog)) {
+      if (writer == null) continue;
       try {
         writer.finish(persist);
       } catch (IOException | RuntimeException e) {
@@ -889,7 +892,7 @@ public final class GdbCreator implements AutoCloseable {
     if (!spatialRefTexts.add(text)) {
       return;
     }
-    spatialRefs.writeRow(
+    spatialRefs().writeRow(
         new Object[] {
           text,
           precision.xOrigin(),

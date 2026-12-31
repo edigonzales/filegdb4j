@@ -4,6 +4,7 @@ import ch.so.agi.filegdb.geometry.*;
 import ch.so.agi.filegdb.table.FileGdbTableFile;
 import java.io.*;
 import java.nio.*;
+import java.nio.channels.*;
 import java.nio.file.*;
 import java.util.*;
 
@@ -188,15 +189,15 @@ public final class SpatialIndex {
 
   private static void writePages(Path sorted, long total, Path output, Runnable cancellation)
       throws IOException {
-    try (RandomAccessFile data = new RandomAccessFile(sorted.toFile(), "r");
-        RandomAccessFile out = new RandomAccessFile(output.toFile(), "rw")) {
-      out.setLength(0);
+    try (var channel = FileChannel.open(sorted);
+        var data = new DataInputStream(Channels.newInputStream(channel));
+        var out = Files.newOutputStream(output)) {
       List<Node> level = new ArrayList<>();
       for (long i = 0; i < Math.max(1, total); i += CAP) {
         long n = Math.min(CAP, total - i);
         long max = 0;
         if (n > 0) {
-          data.seek((i + n - 1) * 16);
+          channel.position((i + n - 1) * 16);
           max = data.readLong();
         }
         level.add(new Node(i, n, max));
@@ -229,7 +230,7 @@ public final class SpatialIndex {
         if (n.children == null) {
           b.putInt(0, ni + 1 < all.size() ? ni + 2 : 0);
           b.putInt(4, (int) n.count);
-          data.seek(n.first * 16);
+          channel.position(n.first * 16);
           for (int i = 0; i < n.count; i++) {
             long key = data.readLong(), id = data.readLong();
             b.putInt(12 + i * 4, (int) id);
@@ -270,18 +271,18 @@ public final class SpatialIndex {
 
   private static SortedSet<Long> scan(
       Path index, List<Double> grids, Envelope filter, Runnable cancellation) throws IOException {
-    try (RandomAccessFile in = new RandomAccessFile(index.toFile(), "r")) {
-      if (in.length() < 22) throw new IOException("Truncated spatial index");
-      in.seek(in.length() - 4);
-      int version = Integer.reverseBytes(in.readInt());
+    try (var in = FileChannel.open(index)) {
+      if (in.size() < 22) throw new IOException("Truncated spatial index");
+      in.position(in.size() - 4);
+      int version = Integer.reverseBytes(new DataInputStream(Channels.newInputStream(in)).readInt());
       if (version != 1 && version != 2)
         throw new UnsupportedOperationException("Unsupported SPX version: " + version);
       int size = version == 1 ? 4096 : 65536, trailerSize = version == 1 ? 22 : 30;
-      if (in.length() < size + trailerSize || (in.length() - trailerSize) % size != 0)
+      if (in.size() < size + trailerSize || (in.size() - trailerSize) % size != 0)
         throw new IOException("Invalid SPX file size");
       byte[] raw = new byte[trailerSize];
-      in.seek(in.length() - trailerSize);
-      in.readFully(raw);
+      in.position(in.size() - trailerSize);
+      new DataInputStream(Channels.newInputStream(in)).readFully(raw);
       ByteBuffer t = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
       int depth = t.getInt(6);
       if (raw[0] != 8 || t.getInt(2) != 1 || depth < 1 || depth > 4)
@@ -293,7 +294,7 @@ public final class SpatialIndex {
           depth,
           version,
           size,
-          (in.length() - trailerSize) / size,
+          (in.size() - trailerSize) / size,
           grids,
           filter,
           result,
@@ -317,7 +318,7 @@ public final class SpatialIndex {
   }
 
   private static void readNode(
-      RandomAccessFile in,
+      FileChannel in,
       long id,
       int depth,
       int version,
@@ -333,8 +334,8 @@ public final class SpatialIndex {
     if (id < 1 || id > pages || !visited.add(id))
       throw new IOException("Invalid or cyclic SPX page reference");
     byte[] raw = new byte[size];
-    in.seek((id - 1) * size);
-    in.readFully(raw);
+    in.position((id - 1) * size);
+    new DataInputStream(Channels.newInputStream(in)).readFully(raw);
     ByteBuffer b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
     int oid = version == 1 ? 4 : 8,
         header = version == 1 ? 12 : 20,

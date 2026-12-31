@@ -33,6 +33,18 @@ class EditSessionTest {
   }
 
   @Test
+  void spatialQueriesLeaveTheWorkspaceEmpty() throws Exception {
+    Path target = create();
+    try (var edit = FileGeodatabase.edit(target);
+        var table = edit.database().featureClass("points")) {
+      assertThat(table.query(new Envelope(9, 19, 11, 21)).rows()).hasSize(1);
+      try (var files = Files.list(directory.resolve(".test.gdb.filegdb4j-work.gdb"))) {
+        assertThat(files).isEmpty();
+      }
+    }
+  }
+
+  @Test
   void appendAndAddTogether() throws Exception {
     Path path = create();
     try (var edit = FileGeodatabase.edit(path)) {
@@ -357,6 +369,7 @@ class EditSessionTest {
       writer.write(new Object[] {"candidate"});
     }
     edit.database().close();
+    edit.database().path(); // Simulate a fully assembled candidate before the directory swap.
     String prefix = "." + target.getFileName() + ".filegdb4j-";
     Path work = target.resolveSibling(prefix + "work.gdb");
     Path backup = target.resolveSibling(prefix + "backup.gdb");
@@ -416,9 +429,13 @@ class EditSessionTest {
     Path dir = create();
     Path source = Files.write(dir.resolve("payload"), new byte[1024 * 1024]);
     Path copy = directory.resolve(".test.gdb.filegdb4j-work.gdb").resolve("payload");
-    assertThatThrownBy(() -> FileGdbEditSession.open(dir, false, () -> {
-      if (copy.toFile().length() > 0) throw new java.util.concurrent.CancellationException();
-    })).isInstanceOf(java.util.concurrent.CancellationException.class);
+    assertThatThrownBy(() -> {
+      try (var edit = FileGdbEditSession.open(dir, false, () -> {
+        if (copy.toFile().length() > 0) throw new java.util.concurrent.CancellationException();
+      })) {
+        edit.database().path();
+      }
+    }).isInstanceOf(java.util.concurrent.CancellationException.class);
     assertThat(Files.size(source)).isEqualTo(1024 * 1024);
     assertThat(copy.getParent()).doesNotExist();
     try (var retry = FileGeodatabase.edit(dir)) {

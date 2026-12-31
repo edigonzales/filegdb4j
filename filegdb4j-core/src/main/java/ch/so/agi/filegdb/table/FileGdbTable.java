@@ -214,9 +214,9 @@ public final class FileGdbTable implements AutoCloseable, Iterable<FileGdbRow> {
     java.nio.file.Path index = ch.so.agi.filegdb.index.SpatialIndex.path(path());
     boolean indexed = false;
     if (useIndex && java.nio.file.Files.exists(index)) {
-      try (java.io.RandomAccessFile file =
-          new java.io.RandomAccessFile(path().toFile(), "r")) {
-        file.seek(40);
+      try (var channel = java.nio.channels.FileChannel.open(path());
+          var file = new java.io.DataInputStream(java.nio.channels.Channels.newInputStream(channel))) {
+        channel.position(40);
         int size = Integer.reverseBytes(file.readInt());
         if (size > 0 && size < 128) {
           byte[] creator = new byte[size];

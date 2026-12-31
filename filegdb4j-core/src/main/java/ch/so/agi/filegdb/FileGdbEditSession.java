@@ -17,7 +17,7 @@ public final class FileGdbEditSession implements AutoCloseable {
   private FileChannel lockChannel;
   private FileLock lock;
   private FileGeodatabase database;
-  private DirectorySnapshot original;
+  private EditOverlay overlay;
   private boolean committed, closed;
 
   public static FileGdbEditSession open(Path target, boolean create, Runnable cancellation)
@@ -97,8 +97,8 @@ public final class FileGdbEditSession implements AutoCloseable {
         database = FileGeodatabase.create(work);
       } else {
         rejectForeignLocks();
-        original = DirectorySnapshot.copy(target, work, cancellation);
-        database = FileGeodatabase.openWritable(work, cancellation);
+        overlay = new EditOverlay(target, work, cancellation);
+        database = FileGeodatabase.openWritable(overlay.root(), cancellation);
       }
     } catch (IOException | RuntimeException e) {
       try {
@@ -108,6 +108,16 @@ public final class FileGdbEditSession implements AutoCloseable {
       }
       throw e;
     }
+  }
+
+  /**
+   * Session-local NIO view for reopening catalogs and writers between batches.
+   * Keep this Path on its own filesystem, close handles before commit and do not retain
+   * it beyond the session. Use database().path() for a complete native directory.
+   */
+  public Path view() {
+    if (closed || database == null) throw new IllegalStateException("Session closed");
+    return overlay == null ? work : overlay.root();
   }
 
   /** Returns the private working database. Close all readers and writers before commit. */
@@ -127,30 +137,27 @@ public final class FileGdbEditSession implements AutoCloseable {
     database = null;
     closing.close();
     rejectForeignLocks();
-    Set<Path> unchanged = new HashSet<>();
-    boolean identical = original != null && original.compare(work, unchanged);
-    if (original != null && !original.matches(target))
-      throw new IOException("Original FileGDB changed during editing: " + target);
-    if (identical) {
+    if (overlay != null && !overlay.seal()) {
       remove(work);
       committed = true;
       return;
     }
-    // After this point the workspace is sealed. Sync every new inode before publishing.
+    // Sync only private files. No links are created while the view is writable.
     try (Stream<Path> files = Files.walk(work)) {
-      for (Path p : files.filter(Files::isRegularFile).toList()) {
+      for (Path p : files.toList()) {
         cancellation.run();
-        if (unchanged.contains(p) && DirectorySnapshot.reuse(target.resolve(work.relativize(p)), p))
-          continue;
-        try (FileChannel c = FileChannel.open(p, StandardOpenOption.WRITE)) {
-          c.force(true);
-        }
+        if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) continue;
+        if (!Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+          throw new IOException("Unsupported FileGDB component: " + p);
+        force(p);
       }
     }
+    if (overlay != null) overlay.complete();
+    rejectForeignLocks();
     cancellation.run();
-    state(original == null ? "PREPARED_NEW" : "PREPARED_EXISTING");
+    state(overlay == null ? "PREPARED_NEW" : "PREPARED_EXISTING");
     try {
-      if (original != null) Files.move(target, backup, StandardCopyOption.ATOMIC_MOVE);
+      if (overlay != null) Files.move(target, backup, StandardCopyOption.ATOMIC_MOVE);
       Files.move(work, target, StandardCopyOption.ATOMIC_MOVE);
       state("COMMITTED");
       committed = true;
@@ -167,6 +174,12 @@ public final class FileGdbEditSession implements AutoCloseable {
       remove(backup);
       Files.deleteIfExists(journal);
     } catch (IOException ignored) {
+    }
+  }
+
+  static void force(Path p) throws IOException {
+    try (FileChannel c = FileChannel.open(p, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+      c.force(true);
     }
   }
 
@@ -241,6 +254,7 @@ public final class FileGdbEditSession implements AutoCloseable {
       error = new IOException("Cannot close edit workspace", e);
     }
     try {
+      if (overlay != null) overlay.close();
       // Never touch another owner's staging if acquiring our lock failed.
       if (lock != null && !Files.exists(journal)) remove(work);
     } catch (IOException e) {

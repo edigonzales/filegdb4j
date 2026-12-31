@@ -26,7 +26,8 @@ Include every JAR from the ZIP on your application classpath. JDBC service disco
 | `readOnly` | false | Disallow writes and recovery. Incompatible with create or exclusive |
 
 Use trusted SQL and trusted local directories only. Close external applications before editing.
-Reserve disk space beside the target for a full working copy. Atomic directory moves on the same
+Allow space beside the target for changed files and index builds. Filesystems without hard links
+need space for a full copy at commit. Atomic directory moves on the same
 filesystem are required. The driver serialises writers and checks for changes before publishing.
 Readers can see the last committed directory while a writer works. Close and reopen after external
 schema changes. There is no cross-process snapshot isolation or distributed transaction manager.
@@ -35,7 +36,7 @@ schema changes. There is no cross-process snapshot isolation or distributed tran
 
 For bulk writes call `setAutoCommit(false)`, then `commit()` or `rollback()`. An execution failure
 in manual mode requires rollback. Closing discards uncommitted work. Recreate statements after
-rolling back DDL. Auto-commit can copy an existing directory per write. A writable open resolves
+rolling back DDL. Each auto-commit write can scan the whole original twice. A writable open resolves
 an interrupted commit from the adjacent journal. Keep all recovery files together.
 
 Use explicit insert column lists and omit the generated OBJECTID. Supported operations include
@@ -84,7 +85,7 @@ Inspect physical access counts with `connection.unwrap(FileGdbDriver.Statistics.
 | Operation | FileGDB behaviour |
 | --- | --- |
 | Read-only SELECT or plain EXPLAIN | No new workspace |
-| First write, including a data change delta table | Acquire the writer lock and copy the directory unless already staged |
+| First write, including a data change delta table | Acquire the writer lock, hash the original and open a copy-on-write view |
 | Successful auto-commit write | Finalize writers, validate the source, publish the workspace |
 | Manual execution failure | Require rollback before another operation |
 | DDL rollback | Discard staged files, refresh the H2 catalog and recreate statements |
@@ -94,10 +95,12 @@ Inspect physical access counts with `connection.unwrap(FileGdbDriver.Statistics.
 SQL classification ignores comments, quoted identifiers and literals. The lexer identifies
 data changes before H2 opens any cursors. H2 performs SQL parsing and planning.
 Call `Statement.cancel()` from a second thread to request cancellation during lock waits,
-copying or index maintenance. After the journal is prepared the swap must finish or recover.
-Closing writers seals the private workspace. The driver can then reuse unchanged files via
-hard links when supported. Otherwise it syncs the copies. All mutable files remain private
-while editing. For bulk jobs use one explicit transaction per logical job.
+hashing, copying or index maintenance. After the journal is prepared the swap must finish or recover.
+An edit copies a file on its first writable open, including table offset files. The catalog
+and index readers use the same merged NIO view across batches. After the writers close,
+commit seals the view, assembles untouched files with hard links or verified copies, and
+checks the original SHA-256 inventory before publication. The cost of these checks scales
+with the entire database. For bulk jobs use one explicit transaction per logical job.
 
 ## Verification and dependencies
 
