@@ -252,14 +252,38 @@ jobs:
           name: filegdb4j-publication-bundle
           path: publication-bundle
 
-      - name: Set up Java and Maven credentials
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
-          server-id: filegdb-snapshots
-          server-username: MAVEN_USERNAME
-          server-password: MAVEN_PASSWORD
+
+      - name: Configure the SOGEO mirror for Maven Central
+        shell: bash
+        run: |
+          cat > "${RUNNER_TEMP}/filegdb-settings.xml" <<'XML'
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+            <mirrors>
+              <mirror>
+                <id>sogeo-mirror</id>
+                <mirrorOf>central</mirrorOf>
+                <url>https://jars.sogeo.services/maven-all/</url>
+              </mirror>
+            </mirrors>
+            <servers>
+              <server>
+                <id>sogeo-mirror</id>
+                <username>${env.SOGEO_MAVEN_MIRROR_USERNAME}</username>
+                <password>${env.SOGEO_MAVEN_MIRROR_PASSWORD}</password>
+              </server>
+              <server>
+                <id>filegdb-snapshots</id>
+                <username>${env.MAVEN_USERNAME}</username>
+                <password>${env.MAVEN_PASSWORD}</password>
+              </server>
+            </servers>
+          </settings>
+          XML
 
       - name: Validate publication bundle
         shell: bash
@@ -289,17 +313,21 @@ jobs:
       - name: Deploy runtime modules
         shell: bash
         env:
+          SOGEO_MAVEN_MIRROR_USERNAME: ${{ secrets.SOGEO_MAVEN_MIRROR_USERNAME }}
+          SOGEO_MAVEN_MIRROR_PASSWORD: ${{ secrets.SOGEO_MAVEN_MIRROR_PASSWORD }}
           MAVEN_USERNAME: ${{ secrets[matrix.username] }}
           MAVEN_PASSWORD: ${{ secrets[matrix.password] }}
         run: |
           set -euo pipefail
+          test -n "$SOGEO_MAVEN_MIRROR_USERNAME"
+          test -n "$SOGEO_MAVEN_MIRROR_PASSWORD"
           test -n "$MAVEN_USERNAME"
           test -n "$MAVEN_PASSWORD"
           version="$(python3 -c 'import json; print(json.load(open("publication-bundle/manifest.json"))["version"])')"
 
           for artifact in filegdb4j-geometry filegdb4j-core filegdb4j-jts filegdb4j-jdbc; do
             directory="publication-bundle/${artifact}"
-            mvn -B -ntp \
+            mvn -B -ntp -s "${RUNNER_TEMP}/filegdb-settings.xml" \
               org.apache.maven.plugins:maven-deploy-plugin:3.1.4:deploy-file \
               -DgroupId=ch.so.agi \
               -DartifactId="$artifact" \
@@ -315,6 +343,9 @@ jobs:
           done
 
       - name: Resolve snapshot from an empty Maven cache
+        env:
+          SOGEO_MAVEN_MIRROR_USERNAME: ${{ secrets.SOGEO_MAVEN_MIRROR_USERNAME }}
+          SOGEO_MAVEN_MIRROR_PASSWORD: ${{ secrets.SOGEO_MAVEN_MIRROR_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
@@ -354,11 +385,12 @@ jobs:
           </project>
           EOF
 
-          mvn -B -ntp -U \
+          mvn -B -ntp -s "${RUNNER_TEMP}/filegdb-settings.xml" -U \
             -Dmaven.repo.local="${smoke_dir}/m2" \
             -f "${smoke_dir}/pom.xml" \
-            dependency:go-offline
+            org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve
 
           for artifact in filegdb4j-geometry filegdb4j-core filegdb4j-jts filegdb4j-jdbc; do
-            test -d "${smoke_dir}/m2/ch/so/agi/${artifact}/${version}"
+            jar="${artifact}-${version}.jar"
+            cmp "publication-bundle/${artifact}/${jar}" "${smoke_dir}/m2/ch/so/agi/${artifact}/${version}/${jar}"
           done

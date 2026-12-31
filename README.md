@@ -108,7 +108,10 @@ repository first:
 
 The main branch workflow verifies library API compatibility, builds a single bundle,
 and deploys it in two independent jobs. Each job resolves the four modules from its
-own repository with an empty Maven cache. Pull requests only run verification.
+own repository with an empty Maven cache and compares the downloaded JARs
+with the bundle. Publication jobs use the SOGEO mirror credentials above for Maven
+Central plugins and dependencies. Snapshot uploads and downloads go directly to
+the selected repository. Pull requests only run verification.
 
 | Destination | GitHub Actions secrets | Gradle properties for the corresponding publication |
 |---|---|---|
