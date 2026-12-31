@@ -72,13 +72,19 @@ public final class FileGeodatabase implements AutoCloseable {
 
   /** Starts an exclusive, recoverable edit of an existing geodatabase. */
   public static FileGdbEditSession edit(Path directory) throws IOException {
-    return FileGdbEditSession.open(directory, false, () -> {});
+    return edit(directory, IntegrityMode.MANAGED);
+  }
+
+  /** Starts an exclusive edit with the specified original-file verification policy. */
+  public static FileGdbEditSession edit(Path directory, IntegrityMode mode) throws IOException {
+    return FileGdbEditSession.open(directory, false, () -> {}, 5000, mode);
   }
 
   /**
    * Opens an existing geodatabase for writing (append, update, delete).
    *
-   * <p>The caller must close the database before other applications access it.
+   * <p>Native paths use the same exclusive lock as edit sessions but write in place.
+   * Use {@link #edit(Path)} for rollback and recovery.
    */
   public static FileGeodatabase openWritable(Path directory) throws IOException {
     Path normalized = directory.toAbsolutePath().normalize();
@@ -87,8 +93,13 @@ public final class FileGeodatabase implements AutoCloseable {
 
   /** Opens a private working copy for editing. The callback may abort long operations. */
   public static FileGeodatabase openWritable(Path directory, Runnable cancellation) throws IOException {
-    return new FileGeodatabase(
-        directory, GdbCatalog.open(directory), GdbCreator.openExisting(directory, cancellation));
+    GdbCreator creator = GdbCreator.openExisting(directory, cancellation);
+    try {
+      return new FileGeodatabase(directory, GdbCatalog.open(directory), creator);
+    } catch (IOException | RuntimeException e) {
+      creator.discard();
+      throw e;
+    }
   }
 
   /**

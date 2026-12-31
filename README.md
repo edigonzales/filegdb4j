@@ -290,7 +290,7 @@ try (var edit = FileGeodatabase.edit(Path.of("buildings.gdb"))) {
 ```
 
 `FileGeodatabase.open()` remains read-only. On a trusted local filesystem, `edit()` locks
-the canonical target and takes a SHA-256 inventory of every component. The private
+the canonical target and inventories the directory. The private
 sibling directory initially contains only the directory structure. Reads use the original
 until a writer opens that file. At that point the whole file is copied and verified.
 New files and entirely rebuilt indexes are written directly in the workspace. Removing an
@@ -300,7 +300,7 @@ After all writers close, commit seals the view and syncs the private files. It c
 the candidate with hard links to untouched files or with verified, synced copies where
 links are unavailable. The original inventory is checked again before publication.
 Budget space for each file opened for writing, sort runs and new indexes. Without hard
-links, allow room for a full copy at commit. Both inventory scans read the whole database.
+links, allow room for a full copy at commit.
 A byte-identical edit skips the directory swap.
 
 Use `edit.view()` to reopen catalogs or writers with Java NIO within the transaction.
@@ -309,9 +309,34 @@ view to a native file or URI, or calling `edit.database().path()` for native acc
 materializes a complete private copy. A stringified path alone cannot represent the
 merged view. Hop and JDBC use the lazy view.
 
-Close external readers and writers first. A non-cooperating writer can affect reads
-during the edit. The digest check detects persistent changes, including changes with
-restored timestamps, but cannot exclude concurrent writes. Publication uses two atomic
+### Integrity checks
+
+Close external readers and writers first. All applications must honour the same writer lock.
+Hop and JDBC acquire it through the edit session. Direct database, table and index writers
+on native FileGDB paths contend for the same lock and fail immediately if it is busy or
+recovery is pending. These low-level operations write in place. Use an edit session for
+rollback and recovery.
+
+| Mode | Opening an existing database | Before publication |
+| --- | --- | --- |
+| `MANAGED` (default) | Record relative names, types, lengths, modification times and available file keys | Check the manifest and rehash originals copied, replaced or deleted by this edit |
+| `STRICT` | Also record every original file's SHA-256 digest | Check the manifest and rehash every original |
+
+`MANAGED` hashes each original during its first private copy or before replacing or deleting it.
+The cost depends on the number of components and the size of the affected files. An external
+writer can change bytes in place while preserving size, timestamp and file identity. In managed
+mode such a change can go unnoticed on untouched files or before the first digest is recorded.
+Choose `STRICT` to retain the previous full content checks. Neither mode prevents an
+uncooperative application from interfering with reads or writing during publication.
+
+```java
+try (var edit = FileGeodatabase.edit(path, IntegrityMode.STRICT)) {
+  // Make changes through edit.database() and close writers.
+  edit.commit();
+}
+```
+
+Publication uses two atomic
 directory moves with a backup and journal. The next writable open recovers interrupted
 swaps. Concurrent readers may observe a gap between moves. This protocol covers process
 interruption and makes no guarantee against power loss. Keep recovery backups and journals
@@ -320,7 +345,7 @@ in place. The adjacent lock file remains after the operating system releases the
 To reproduce the space check, build the core and geometry jars and use a fresh disposable
 path with at least 6 GiB free. The last argument to `create` is the payload size in GiB.
 The update appends one row to a small table and checks an untouched binary table. The CSV
-columns are original bytes, private bytes after opening and after appending, then seconds
+columns are mode, original bytes, private bytes after opening and after appending, then seconds
 for opening, appending and committing.
 
 ```sh
@@ -328,7 +353,8 @@ for opening, appending and committing.
 cp="filegdb4j-core/build/libs/*:filegdb4j-geometry/build/libs/*"
 dir=$(mktemp -d)
 java -cp "$cp" tools/OverlayBenchmark.java create "$dir/sample.gdb" 1
-java -cp "$cp" tools/OverlayBenchmark.java update "$dir/sample.gdb"
+java -cp "$cp" tools/OverlayBenchmark.java update "$dir/sample.gdb" managed
+# Repeat on a fresh database with "strict" to compare the full scans.
 ```
 
 Append preserves OBJECTIDs, deleted slots, field definitions and coordinate precision.

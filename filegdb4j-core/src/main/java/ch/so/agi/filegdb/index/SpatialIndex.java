@@ -1,5 +1,6 @@
 package ch.so.agi.filegdb.index;
 
+import ch.so.agi.filegdb.WriterLock;
 import ch.so.agi.filegdb.geometry.*;
 import ch.so.agi.filegdb.table.FileGdbTableFile;
 import java.io.*;
@@ -44,6 +45,14 @@ public final class SpatialIndex {
   }
 
   public static double build(Path tablePath, Runnable cancellation) throws IOException {
+    try (var lock = WriterLock.component(tablePath, cancellation)) {
+      return build(tablePath, cancellation, lock);
+    }
+  }
+
+  /** Rebuild under the lock of an already open table writer. */
+  public static double build(Path tablePath, Runnable cancellation, WriterLock lock) throws IOException {
+    lock.requireComponent(tablePath);
     double grid = 1, span = 0, maxAbs = 0;
     long count = 0;
     try (FileGdbTableFile table = FileGdbTableFile.open(tablePath)) {

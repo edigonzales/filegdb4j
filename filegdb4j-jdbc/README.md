@@ -22,6 +22,7 @@ Include every JAR from the ZIP on your application classpath. JDBC service disco
 | --- | --- | --- |
 | `create` | false | Require a new path and initialise an empty catalog in the private workspace |
 | `busy_timeout` | 5000 | Writer lock timeout in milliseconds, including recovery. Zero tries once. |
+| `integrityMode` | managed | `managed` checks metadata and affected originals. `strict` also hashes all original contents at open and commit. |
 | `exclusive` | false | Acquire the writer lock before reading the existing catalog |
 | `readOnly` | false | Disallow writes and recovery. Incompatible with create or exclusive |
 
@@ -36,7 +37,7 @@ schema changes. There is no cross-process snapshot isolation or distributed tran
 
 For bulk writes call `setAutoCommit(false)`, then `commit()` or `rollback()`. An execution failure
 in manual mode requires rollback. Closing discards uncommitted work. Recreate statements after
-rolling back DDL. Each auto-commit write can scan the whole original twice. A writable open resolves
+rolling back DDL. In strict mode each auto-commit write can scan the whole original twice. A writable open resolves
 an interrupted commit from the adjacent journal. Keep all recovery files together.
 
 Use explicit insert column lists and omit the generated OBJECTID. Supported operations include
@@ -85,7 +86,7 @@ Inspect physical access counts with `connection.unwrap(FileGdbDriver.Statistics.
 | Operation | FileGDB behaviour |
 | --- | --- |
 | Read-only SELECT or plain EXPLAIN | No new workspace |
-| First write, including a data change delta table | Acquire the writer lock, hash the original and open a copy-on-write view |
+| First write, including a data change delta table | Acquire the writer lock, inventory the original and open a copy-on-write view |
 | Successful auto-commit write | Finalize writers, validate the source, publish the workspace |
 | Manual execution failure | Require rollback before another operation |
 | DDL rollback | Discard staged files, refresh the H2 catalog and recreate statements |
@@ -99,8 +100,22 @@ hashing, copying or index maintenance. After the journal is prepared the swap mu
 An edit copies a file on its first writable open, including table offset files. The catalog
 and index readers use the same merged NIO view across batches. After the writers close,
 commit seals the view, assembles untouched files with hard links or verified copies, and
-checks the original SHA-256 inventory before publication. The cost of these checks scales
-with the entire database. For bulk jobs use one explicit transaction per logical job.
+validates the original before publication. For bulk jobs use one explicit transaction per logical job.
+
+All writers must follow the same lock protocol in either mode. Managed mode records SHA-256
+when an original is copied, replaced or removed. Changes by outside applications can escape
+detection if the file metadata is preserved and no baseline digest was recorded yet. Select
+strict mode for the previous full content checks. The property applies to every transaction
+on the connection, independently of `exclusive`. Values are case insensitive. Invalid modes
+fail with SQLState `HY024`.
+
+```java
+Properties options = new Properties();
+options.setProperty("integrityMode", "strict");
+try (Connection db = DriverManager.getConnection("jdbc:filegdb:/data/survey.gdb", options)) {
+  // Use ordinary JDBC transactions.
+}
+```
 
 ## Verification and dependencies
 

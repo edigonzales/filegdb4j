@@ -95,7 +95,10 @@ final class Store {
 
   private final int timeoutMillis;
 
-  Store(Path target, int timeoutMillis) {
+  private final IntegrityMode integrityMode;
+
+  Store(Path target, int timeoutMillis, IntegrityMode integrityMode) {
+    this.integrityMode = integrityMode;
     this.timeoutMillis = timeoutMillis;
     this.target = target;
   }
@@ -140,7 +143,7 @@ final class Store {
     if (readOnly) throw new IOException("Read-only FileGDB");
     if (edit == null) {
       invalidate();
-      edit = FileGdbEditSession.open(target, create, this::checkCancelled, timeoutMillis);
+      edit = FileGdbEditSession.open(target, create, this::checkCancelled, timeoutMillis, integrityMode);
       edit.database().close();
     }
   }

@@ -124,7 +124,7 @@ class EditOverlayTest {
     for (boolean stage : List.of(false, true)) {
       Path file = Files.writeString(target.resolve("payload"), "old");
       var timestamp = Files.getLastModifiedTime(file);
-      try (var edit = FileGeodatabase.edit(target)) {
+      try (var edit = FileGeodatabase.edit(target, IntegrityMode.STRICT)) {
         Files.writeString(edit.view().resolve("new"), "new");
         if (stage) Files.writeString(edit.view().resolve("payload"), "local", APPEND);
         Files.writeString(file, "bad");
@@ -163,7 +163,7 @@ class EditOverlayTest {
   @Test
   void refusesToPrivatizeAChangedSourceAndDiscardsThePartialCopy() throws Exception {
     Path file = Files.writeString(target.resolve("payload"), "before");
-    try (var edit = FileGeodatabase.edit(target)) {
+    try (var edit = FileGeodatabase.edit(target, IntegrityMode.STRICT)) {
       Files.writeString(file, "edited");
       assertThrows(
           IOException.class,

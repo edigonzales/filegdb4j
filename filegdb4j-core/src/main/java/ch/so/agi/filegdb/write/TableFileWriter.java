@@ -1,5 +1,6 @@
 package ch.so.agi.filegdb.write;
 
+import ch.so.agi.filegdb.WriterLock;
 import ch.so.agi.filegdb.GdbException;
 import ch.so.agi.filegdb.geometry.CoordinatePrecision;
 import ch.so.agi.filegdb.geometry.FileGdbGeometry;
@@ -73,6 +74,9 @@ public final class TableFileWriter implements AutoCloseable {
     areaField = area;
   }
 
+  private WriterLock ownership;
+  private boolean ownsLock;
+
   public void setCancellation(Runnable check) {
     cancellation = java.util.Objects.requireNonNull(check);
   }
@@ -92,6 +96,21 @@ public final class TableFileWriter implements AutoCloseable {
       java.util.Map<String, ch.so.agi.filegdb.table.FieldMetadata> metadata,
       Runnable cancellation)
       throws IOException {
+    WriterLock lock = WriterLock.component(path, cancellation);
+    try {
+      var writer = append(lock, path, createIndex, metadata, cancellation);
+      writer.ownsLock = true;
+      return writer;
+    } catch (IOException | RuntimeException e) {
+      lock.close();
+      throw e;
+    }
+  }
+
+  static TableFileWriter append(WriterLock lock, Path path, boolean createIndex,
+      java.util.Map<String, ch.so.agi.filegdb.table.FieldMetadata> metadata, Runnable cancellation)
+      throws IOException {
+    lock.requireComponent(path);
     cancellation.run();
     try (ch.so.agi.filegdb.table.FileGdbTableFile source =
         ch.so.agi.filegdb.table.FileGdbTableFile.open(path, metadata)) {
@@ -107,7 +126,9 @@ public final class TableFileWriter implements AutoCloseable {
                 StandardOpenOption.READ,
                 StandardOpenOption.WRITE);
         try {
-          return new TableFileWriter(path, data, offsets, source, createIndex, cancellation);
+          var writer = new TableFileWriter(path, data, offsets, source, createIndex, cancellation);
+          writer.ownership = lock;
+          return writer;
         } catch (Exception e) {
           offsets.close();
           throw e;
@@ -321,6 +342,19 @@ public final class TableFileWriter implements AutoCloseable {
 
   public static TableFileWriter create(
       Path tablePath, GeometryKind geometryKind, boolean hasZ, boolean hasM) throws IOException {
+    WriterLock lock = WriterLock.component(tablePath, () -> {});
+    try {
+      var writer = create(lock, tablePath, geometryKind, hasZ, hasM);
+      writer.ownsLock = true;
+      return writer;
+    } catch (IOException | RuntimeException e) {
+      lock.close();
+      throw e;
+    }
+  }
+
+  static TableFileWriter create(WriterLock lock, Path tablePath, GeometryKind geometryKind, boolean hasZ, boolean hasM) throws IOException {
+    lock.requireComponent(tablePath);
     FileChannel table =
         FileChannel.open(
             tablePath,
@@ -338,7 +372,9 @@ public final class TableFileWriter implements AutoCloseable {
               StandardOpenOption.READ,
               StandardOpenOption.WRITE);
       try {
-        return new TableFileWriter(tablePath, table, tableX, geometryKind, hasZ, hasM);
+        var writer = new TableFileWriter(tablePath, table, tableX, geometryKind, hasZ, hasM);
+        writer.ownership = lock;
+        return writer;
       } catch (Exception e) {
         tableX.close();
         throw e;
@@ -1009,6 +1045,12 @@ public final class TableFileWriter implements AutoCloseable {
       return;
     }
     closed = true;
+    try (WriterLock owned = ownsLock ? ownership : null) {
+      finishTable(persist);
+    }
+  }
+
+  private void finishTable(boolean persist) throws IOException {
     try {
       if (persist && fieldsWritten && changed) {
         cancellation.run();
@@ -1020,7 +1062,7 @@ public final class TableFileWriter implements AutoCloseable {
         }
         sync();
         if (spatialIndex) {
-          double grid = ch.so.agi.filegdb.index.SpatialIndex.build(path, cancellation);
+          double grid = ch.so.agi.filegdb.index.SpatialIndex.build(path, cancellation, ownership);
           BinaryBuffer value = new BinaryBuffer(8);
           value.f64(grid);
           for (int i = 1; i < gridCount; i++) value.f64(0);

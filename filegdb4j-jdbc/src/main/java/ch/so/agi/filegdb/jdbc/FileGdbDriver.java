@@ -1,5 +1,6 @@
 package ch.so.agi.filegdb.jdbc;
 
+import ch.so.agi.filegdb.IntegrityMode;
 import java.io.*;
 import java.lang.reflect.*;
 import java.nio.file.*;
@@ -40,19 +41,31 @@ public final class FileGdbDriver implements Driver {
               create,
               readOnly,
               Boolean.parseBoolean(info.getProperty("exclusive", "false")),
-              Integer.parseInt(timeout))
+              Integer.parseInt(timeout), integrityMode(info))
           .connection;
     } catch (IOException | RuntimeException e) {
       throw new SQLException("Cannot open " + url, e);
     }
   }
 
+  private static IntegrityMode integrityMode(Properties info) throws SQLException {
+    String value = info.getProperty("integrityMode", "managed");
+    try {
+      return IntegrityMode.valueOf(value.toUpperCase(Locale.ROOT));
+    } catch (IllegalArgumentException e) {
+      throw new SQLException("Invalid integrityMode, expected managed or strict", "HY024", e);
+    }
+  }
+
   public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+    var mode = new DriverPropertyInfo("integrityMode", info == null ? "managed" : info.getProperty("integrityMode", "managed"));
+    mode.choices = new String[] {"managed", "strict"};
+    mode.description = "Verify metadata and touched files (managed) or all original contents (strict).";
     return new DriverPropertyInfo[] {
       new DriverPropertyInfo("create", "false"),
       new DriverPropertyInfo("readOnly", "false"),
       new DriverPropertyInfo("exclusive", "false"),
-      new DriverPropertyInfo("busy_timeout", "5000")
+      new DriverPropertyInfo("busy_timeout", "5000"), mode
     };
   }
 
@@ -89,9 +102,9 @@ final class Session implements InvocationHandler {
         Proxy.newProxyInstance(Session.class.getClassLoader(), new Class[] {type}, handler));
   }
 
-  Session(Path target, boolean create, boolean readOnly, boolean exclusive, int timeoutMillis)
+  Session(Path target, boolean create, boolean readOnly, boolean exclusive, int timeoutMillis, IntegrityMode integrityMode)
       throws SQLException, IOException {
-    store = new Store(target, timeoutMillis);
+    store = new Store(target, timeoutMillis, integrityMode);
     permanentReadOnly = store.readOnly = readOnly;
     try {
       if (readOnly && (exclusive || create))

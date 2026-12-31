@@ -24,10 +24,18 @@ final class EditOverlay extends FileSystemProvider {
   private boolean sealed;
 
   EditOverlay(Path source, Path work, Runnable cancellation) throws IOException {
+    this(source, work, cancellation, IntegrityMode.MANAGED, false);
+  }
+
+  EditOverlay(Path source, Path work, Runnable cancellation, IntegrityMode mode, boolean create)
+      throws IOException {
     this.source = source;
     this.work = work;
     this.cancellation = cancellation;
-    snapshot = DirectorySnapshot.capture(source, work, cancellation);
+    snapshot =
+        create
+            ? new DirectorySnapshot(source, cancellation)
+            : DirectorySnapshot.capture(source, work, cancellation, mode);
     inherited = snapshot.files();
   }
 
@@ -44,14 +52,9 @@ final class EditOverlay extends FileSystemProvider {
     ensureOpen();
     close();
     sealed = true;
-    if (!snapshot.matches(work, inherited)) return true;
-    verifyOriginal();
+    if (!snapshot.matchesWork(work, inherited)) return true;
+    snapshot.verifyOriginal();
     return false;
-  }
-
-  private void verifyOriginal() throws IOException {
-    if (!snapshot.matches(source, Set.of()))
-      throw new IOException("Original FileGDB changed during editing: " + source);
   }
 
   void complete() throws IOException {
@@ -74,7 +77,7 @@ final class EditOverlay extends FileSystemProvider {
         linker.link(dest, existing);
       } catch (IOException | UnsupportedOperationException unavailable) {
         try {
-          snapshot.copyVerified(relative, existing, dest);
+          snapshot.copyVerified(relative, dest);
           FileGdbEditSession.force(dest);
         } catch (IOException failure) {
           failure.addSuppressed(unavailable);
@@ -82,7 +85,7 @@ final class EditOverlay extends FileSystemProvider {
         }
       }
     }
-    verifyOriginal();
+    snapshot.verifyOriginal();
   }
 
   private void ensureOpen() {
@@ -109,7 +112,7 @@ final class EditOverlay extends FileSystemProvider {
 
   private void privatize(Path name) throws IOException {
     if (!inherited.contains(name)) return;
-    snapshot.copyVerified(name, source.resolve(name), work.resolve(name));
+    snapshot.copyVerified(name, work.resolve(name));
     inherited.remove(name);
   }
 
@@ -134,6 +137,7 @@ final class EditOverlay extends FileSystemProvider {
     }
     if (options.contains(CREATE_NEW)) throw new FileAlreadyExistsException(path.toString());
     if (options.contains(TRUNCATE_EXISTING)) {
+      snapshot.remember(name);
       var create = new HashSet<OpenOption>(options);
       create.add(CREATE_NEW);
       var result = FileChannel.open(work.resolve(name), create, attrs);
@@ -183,7 +187,11 @@ final class EditOverlay extends FileSystemProvider {
   public synchronized void delete(Path path) throws IOException {
     Path name = relative(path);
     if (name.toString().isEmpty()) throw new AccessDeniedException(path.toString());
-    if (inherited.remove(name)) return;
+    if (inherited.contains(name)) {
+      snapshot.remember(name);
+      inherited.remove(name);
+      return;
+    }
     if (inherited.stream().anyMatch(p -> p.startsWith(name)))
       throw new DirectoryNotEmptyException(path.toString());
     Files.delete(work.resolve(name));
@@ -206,6 +214,7 @@ final class EditOverlay extends FileSystemProvider {
     if (inherited.contains(dest)
         && !Arrays.asList(options).contains(StandardCopyOption.REPLACE_EXISTING))
       throw new FileAlreadyExistsException(to.toString());
+    if (inherited.contains(dest)) snapshot.remember(dest);
     privatize(src);
     Files.move(work.resolve(src), work.resolve(dest), options);
     inherited.remove(dest);
@@ -218,6 +227,7 @@ final class EditOverlay extends FileSystemProvider {
     if (inherited.contains(dest)
         && !Arrays.asList(options).contains(StandardCopyOption.REPLACE_EXISTING))
       throw new FileAlreadyExistsException(to.toString());
+    if (inherited.contains(dest)) snapshot.remember(dest);
     Files.copy(read(src), work.resolve(dest), options);
     inherited.remove(dest);
   }

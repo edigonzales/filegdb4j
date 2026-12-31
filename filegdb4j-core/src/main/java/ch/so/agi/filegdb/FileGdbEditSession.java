@@ -3,8 +3,6 @@ package ch.so.agi.filegdb;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
-import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -14,12 +12,13 @@ import java.util.stream.Stream;
 public final class FileGdbEditSession implements AutoCloseable {
   private final Path target, work, backup, journal;
   private final Runnable cancellation;
-  private FileChannel lockChannel;
-  private FileLock lock;
+  private final boolean create;
+  private WriterLock lock;
   private FileGeodatabase database;
   private EditOverlay overlay;
   private boolean committed, closed;
 
+  /** Uses managed integrity checks and a five-second lock timeout. */
   public static FileGdbEditSession open(Path target, boolean create, Runnable cancellation)
       throws IOException {
     return open(target, create, cancellation, 5000);
@@ -28,7 +27,15 @@ public final class FileGdbEditSession implements AutoCloseable {
   /** Wait at most timeoutMillis for the writer lock. Zero attempts the lock once. */
   public static FileGdbEditSession open(
       Path target, boolean create, Runnable cancellation, int timeoutMillis) throws IOException {
-    return new FileGdbEditSession(target, create, cancellation, false, timeoutMillis);
+    return open(target, create, cancellation, timeoutMillis, IntegrityMode.MANAGED);
+  }
+
+  /** Start a session with explicit integrity checks and a writer lock timeout in milliseconds. */
+  public static FileGdbEditSession open(
+      Path target, boolean create, Runnable cancellation, int timeoutMillis, IntegrityMode mode)
+      throws IOException {
+    return new FileGdbEditSession(
+        target, create, cancellation, false, timeoutMillis, Objects.requireNonNull(mode));
   }
 
   /** Resolve an interrupted directory swap before opening a catalog, under the writer lock. */
@@ -44,20 +51,27 @@ public final class FileGdbEditSession implements AutoCloseable {
     String prefix = "." + target.getFileName() + ".filegdb4j-";
     if (!Files.exists(target.resolveSibling(prefix + "journal"))
         && !Files.exists(target.resolveSibling(prefix + "backup.gdb"))) return;
-    if (readOnly) throw new IOException("FileGDB recovery requires a writable connection: " + target);
-    try (FileGdbEditSession ignored = new FileGdbEditSession(target, false, () -> {}, true, timeoutMillis)) {
+    if (readOnly)
+      throw new IOException("FileGDB recovery requires a writable connection: " + target);
+    try (FileGdbEditSession ignored =
+        new FileGdbEditSession(
+            target, false, () -> {}, true, timeoutMillis, IntegrityMode.MANAGED)) {
       // Recovery runs in the constructor before checking the target or creating a workspace.
     }
   }
 
-  private FileGdbEditSession(Path requested, boolean create, Runnable cancellation, boolean recoveryOnly, int timeoutMillis)
+  private FileGdbEditSession(
+      Path requested,
+      boolean create,
+      Runnable cancellation,
+      boolean recoveryOnly,
+      int timeoutMillis,
+      IntegrityMode mode)
       throws IOException {
     if (timeoutMillis < 0) throw new IllegalArgumentException("Negative lock timeout");
     this.cancellation = Objects.requireNonNull(cancellation);
-    Path normalized = requested.toAbsolutePath().normalize();
-    if (Files.exists(normalized)) normalized = normalized.toRealPath();
-    else normalized = normalized.getParent().toRealPath().resolve(normalized.getFileName());
-    target = normalized;
+    this.create = create;
+    target = WriterLock.canonical(requested);
     if (!target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".gdb"))
       throw new IOException("Target must end in .gdb: " + target);
     String prefix = "." + target.getFileName() + ".filegdb4j-";
@@ -65,41 +79,18 @@ public final class FileGdbEditSession implements AutoCloseable {
     backup = target.resolveSibling(prefix + "backup.gdb");
     journal = target.resolveSibling(prefix + "journal");
     try {
-      lockChannel =
-          FileChannel.open(
-              target.resolveSibling(prefix + "lock"),
-              StandardOpenOption.CREATE,
-              StandardOpenOption.WRITE);
-      long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
-      while (lock == null) {
-        cancellation.run();
-        try {
-          lock = lockChannel.tryLock();
-        } catch (OverlappingFileLockException ignored) {
-        }
-        if (lock != null) break;
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0)
-          throw new IOException("FileGDB is already being written: " + target);
-        try {
-          Thread.sleep(Math.min(25L, (remaining + 999_999L) / 1_000_000L));
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-          throw new IOException("Interrupted waiting for FileGDB lock", e);
-        }
-      }
+      lock = WriterLock.acquire(target, cancellation, timeoutMillis);
       recover();
       if (recoveryOnly) return;
       if (Files.exists(target) == create)
         throw new IOException(
             create ? "Target already exists: " + target : "Target does not exist: " + target);
-      if (create) {
-        database = FileGeodatabase.create(work);
-      } else {
-        rejectForeignLocks();
-        overlay = new EditOverlay(target, work, cancellation);
-        database = FileGeodatabase.openWritable(overlay.root(), cancellation);
-      }
+      if (!create) rejectForeignLocks();
+      overlay = new EditOverlay(target, work, cancellation, mode, create);
+      database =
+          create
+              ? FileGeodatabase.create(overlay.root())
+              : FileGeodatabase.openWritable(overlay.root(), cancellation);
     } catch (IOException | RuntimeException e) {
       try {
         close();
@@ -111,13 +102,13 @@ public final class FileGdbEditSession implements AutoCloseable {
   }
 
   /**
-   * Session-local NIO view for reopening catalogs and writers between batches.
-   * Keep this Path on its own filesystem, close handles before commit and do not retain
-   * it beyond the session. Use database().path() for a complete native directory.
+   * Session-local NIO view for reopening catalogs and writers between batches. Keep this Path on
+   * its own filesystem, close handles before commit and do not retain it beyond the session. Use
+   * database().path() for a complete native directory.
    */
   public Path view() {
     if (closed || database == null) throw new IllegalStateException("Session closed");
-    return overlay == null ? work : overlay.root();
+    return overlay.root();
   }
 
   /** Returns the private working database. Close all readers and writers before commit. */
@@ -127,17 +118,18 @@ public final class FileGdbEditSession implements AutoCloseable {
   }
 
   /**
-   * Closes writers and publishes one complete directory. Discard the session on failure.
-   * Closing a session without committing rolls back its private changes.
+   * Closes writers and publishes one complete directory. Discard the session on failure. Closing a
+   * session without committing rolls back its private changes.
    */
   public void commit() throws IOException {
-    if (closed || committed || database == null) throw new IllegalStateException("Session already completed");
+    if (closed || committed || database == null)
+      throw new IllegalStateException("Session already completed");
     cancellation.run();
     var closing = database;
     database = null;
     closing.close();
     rejectForeignLocks();
-    if (overlay != null && !overlay.seal()) {
+    if (!overlay.seal()) {
       remove(work);
       committed = true;
       return;
@@ -152,12 +144,12 @@ public final class FileGdbEditSession implements AutoCloseable {
         force(p);
       }
     }
-    if (overlay != null) overlay.complete();
+    overlay.complete();
     rejectForeignLocks();
     cancellation.run();
-    state(overlay == null ? "PREPARED_NEW" : "PREPARED_EXISTING");
+    state(create ? "PREPARED_NEW" : "PREPARED_EXISTING");
     try {
-      if (overlay != null) Files.move(target, backup, StandardCopyOption.ATOMIC_MOVE);
+      if (!create) Files.move(target, backup, StandardCopyOption.ATOMIC_MOVE);
       Files.move(work, target, StandardCopyOption.ATOMIC_MOVE);
       state("COMMITTED");
       committed = true;
@@ -238,8 +230,7 @@ public final class FileGdbEditSession implements AutoCloseable {
   private static void remove(Path root) throws IOException {
     if (!Files.exists(root)) return;
     try (Stream<Path> paths = Files.walk(root)) {
-      for (Path p : paths.sorted(Comparator.reverseOrder()).toList())
-        Files.delete(p);
+      for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
     }
   }
 
@@ -261,11 +252,7 @@ public final class FileGdbEditSession implements AutoCloseable {
       if (error == null) error = e;
       else error.addSuppressed(e);
     } finally {
-      try {
-        if (lock != null) lock.release();
-      } finally {
-        if (lockChannel != null) lockChannel.close();
-      }
+      if (lock != null) lock.close();
     }
     if (error != null) throw error;
   }

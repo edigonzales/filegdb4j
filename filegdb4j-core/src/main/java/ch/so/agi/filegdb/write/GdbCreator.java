@@ -3,6 +3,7 @@ package ch.so.agi.filegdb.write;
 import static ch.so.agi.filegdb.write.CatalogDefinitions.*;
 
 import ch.so.agi.filegdb.GdbException;
+import ch.so.agi.filegdb.WriterLock;
 import ch.so.agi.filegdb.catalog.Dataset;
 import ch.so.agi.filegdb.index.AttributeIndex;
 import ch.so.agi.filegdb.table.FileGdbTable;
@@ -82,10 +83,24 @@ public final class GdbCreator implements AutoCloseable {
   private ch.so.agi.filegdb.catalog.GdbCatalog existingCatalog;
 
   public static GdbCreator openExisting(Path directory, Runnable cancellation) throws IOException {
-    return new GdbCreator(directory, cancellation);
+    return locked(directory, java.util.Objects.requireNonNull(cancellation), false);
   }
 
-  private GdbCreator(Path directory, Runnable cancellation) throws IOException {
+  private final WriterLock ownership;
+
+  private static GdbCreator locked(Path directory, Runnable cancellation, boolean create)
+      throws IOException {
+    var lock = create ? WriterLock.forCreation(directory) : WriterLock.direct(directory, cancellation);
+    try {
+      return create ? new GdbCreator(directory, lock) : new GdbCreator(directory, cancellation, lock);
+    } catch (IOException | RuntimeException e) {
+      lock.close();
+      throw e;
+    }
+  }
+
+  private GdbCreator(Path directory, Runnable cancellation, WriterLock ownership) throws IOException {
+    this.ownership = ownership;
     this.directory = directory;
     this.cancellation = cancellation;
     existingCatalog = ch.so.agi.filegdb.catalog.GdbCatalog.open(directory);
@@ -132,7 +147,9 @@ public final class GdbCreator implements AutoCloseable {
   // Opening for append acquires writable channels and therefore copies both table files.
   private TableFileWriter openSystem(int number) throws IOException {
     cancellation.run();
-    var writer = TableFileWriter.append(GdbPaths.tableFile(directory, number), false, java.util.Map.of(), cancellation);
+    var writer =
+        TableFileWriter.append(
+            ownership, GdbPaths.tableFile(directory, number), false, java.util.Map.of(), cancellation);
     writer.setCancellation(cancellation);
     return writer;
   }
@@ -183,6 +200,7 @@ public final class GdbCreator implements AutoCloseable {
       }
     TableFileWriter writer =
         TableFileWriter.append(
+            ownership,
             dataset.tableFile(),
             index,
             ch.so.agi.filegdb.catalog.DefinitionXml.fieldInfo(dataset.definition()),
@@ -407,7 +425,8 @@ public final class GdbCreator implements AutoCloseable {
 
   private boolean closed;
 
-  private GdbCreator(Path directory) throws IOException {
+  private GdbCreator(Path directory, WriterLock ownership) throws IOException {
+    this.ownership = ownership;
     this.directory = directory;
     this.rootGuid = Uuids.generate();
     this.workspaceGuid = Uuids.generate();
@@ -445,11 +464,7 @@ public final class GdbCreator implements AutoCloseable {
     if (Files.exists(directory)) {
       throw new GdbException("Directory already exists: " + directory);
     }
-    Path parent = directory.toAbsolutePath().getParent();
-    if (parent != null) {
-      Files.createDirectories(parent);
-    }
-    return new GdbCreator(directory.toAbsolutePath().normalize());
+    return locked(directory.toAbsolutePath().normalize(), () -> {}, true);
   }
 
   /**
@@ -470,7 +485,7 @@ public final class GdbCreator implements AutoCloseable {
     if (Files.exists(tableFile))
       throw new IOException("Physical table already exists: " + tableFile);
     TableFileWriter table =
-        TableFileWriter.create(tableFile, geometry.kind(), geometry.hasZ(), geometry.hasM());
+        TableFileWriter.create(ownership, tableFile, geometry.kind(), geometry.hasZ(), geometry.hasM());
     try {
       for (FileGdbField field : definition.fields()) {
         table.addField(field);
@@ -732,7 +747,7 @@ public final class GdbCreator implements AutoCloseable {
     Path tableFile = directory.resolve(GdbPaths.tableFileName(nextTableNumber));
     if (Files.exists(tableFile))
       throw new IOException("Physical table already exists: " + tableFile);
-    TableFileWriter table = TableFileWriter.create(tableFile, GeometryKind.NONE, false, false);
+    TableFileWriter table = TableFileWriter.create(ownership, tableFile, GeometryKind.NONE, false, false);
     try {
       for (FileGdbField field : definition.fields()) {
         table.addField(field);
@@ -835,6 +850,12 @@ public final class GdbCreator implements AutoCloseable {
       return;
     }
     closed = true;
+    try (ownership) {
+      finishWriters(persist);
+    }
+  }
+
+  private void finishWriters(boolean persist) throws IOException {
     IOException error = null;
     for (TableFileWriter writer : datasetWriters) {
       try {
@@ -850,7 +871,7 @@ public final class GdbCreator implements AutoCloseable {
         for (var entry : indexedWriters) {
           if (!entry.writer.changed()) continue;
           try (var table = new FileGdbTable(entry.dataset)) {
-            for (var index : entry.indexes) index.rebuild(table, cancellation);
+            for (var index : entry.indexes) index.rebuild(table, cancellation, ownership);
           }
         }
         updateAppendedMetadata();
@@ -912,6 +933,7 @@ public final class GdbCreator implements AutoCloseable {
   private TableFileWriter createSystemCatalog() throws IOException {
     TableFileWriter table =
         TableFileWriter.create(
+            ownership,
             directory.resolve("a00000001.gdbtable"), GeometryKind.NONE, false, false);
     try {
       table.addField(FileGdbField.string("Name", 160));
@@ -940,6 +962,7 @@ public final class GdbCreator implements AutoCloseable {
   private TableFileWriter createDbtune() throws IOException {
     TableFileWriter table =
         TableFileWriter.create(
+            ownership,
             directory.resolve("a00000002.gdbtable"), GeometryKind.NONE, false, false);
     try {
       table.addField(FileGdbField.string("Keyword", 32));
@@ -959,6 +982,7 @@ public final class GdbCreator implements AutoCloseable {
   private TableFileWriter createSpatialRefs() throws IOException {
     TableFileWriter table =
         TableFileWriter.create(
+            ownership,
             directory.resolve("a00000003.gdbtable"), GeometryKind.NONE, false, false);
     try {
       table.addField(FileGdbField.string("SRTEXT", 2048));
@@ -987,6 +1011,7 @@ public final class GdbCreator implements AutoCloseable {
   private TableFileWriter createItems() throws IOException {
     TableFileWriter table =
         TableFileWriter.create(
+            ownership,
             directory.resolve("a00000004.gdbtable"), GeometryKind.POLYGON, false, false);
     try {
       table.addField(FileGdbField.globalId("UUID").asRequired().notEditable());
@@ -1062,6 +1087,7 @@ public final class GdbCreator implements AutoCloseable {
   private TableFileWriter createItemTypes() throws IOException {
     TableFileWriter table =
         TableFileWriter.create(
+            ownership,
             directory.resolve("a00000005.gdbtable"), GeometryKind.NONE, false, false);
     try {
       table.addField(FileGdbField.guid("UUID"));
@@ -1081,6 +1107,7 @@ public final class GdbCreator implements AutoCloseable {
   private TableFileWriter createItemRelationships() throws IOException {
     TableFileWriter table =
         TableFileWriter.create(
+            ownership,
             directory.resolve("a00000006.gdbtable"), GeometryKind.NONE, false, false);
     try {
       table.addField(FileGdbField.globalId("UUID").asRequired().notEditable());
@@ -1100,6 +1127,7 @@ public final class GdbCreator implements AutoCloseable {
   private TableFileWriter createItemRelationshipTypes() throws IOException {
     TableFileWriter table =
         TableFileWriter.create(
+            ownership,
             directory.resolve("a00000007.gdbtable"), GeometryKind.NONE, false, false);
     try {
       table.addField(FileGdbField.guid("UUID"));

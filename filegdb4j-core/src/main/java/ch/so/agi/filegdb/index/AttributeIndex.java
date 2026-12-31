@@ -1,5 +1,6 @@
 package ch.so.agi.filegdb.index;
 
+import ch.so.agi.filegdb.WriterLock;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static java.nio.charset.StandardCharsets.UTF_16LE;
 
@@ -202,6 +203,12 @@ public record AttributeIndex(String name, String field, FileGdbFieldType type) {
 
   /** Adds one v1 index in a private writable workspace. */
   public void create(FileGdbTable table, Runnable cancellation) throws IOException {
+    try (var lock = WriterLock.component(table.path(), cancellation)) {
+      create(table, cancellation, lock);
+    }
+  }
+
+  private void create(FileGdbTable table, Runnable cancellation, WriterLock lock) throws IOException {
     if (!name.matches("[A-Za-z][A-Za-z0-9_]{0,15}") || width() == 0)
       throw new IOException("Unsupported FileGDB index " + name + " on " + type);
     if (Files.exists(path(table.path()))
@@ -220,7 +227,7 @@ public record AttributeIndex(String name, String field, FileGdbFieldType type) {
       out.putInt(0, out.getInt(0) + 1);
     }
     descriptor(out, name, 2, field);
-    rebuild(table, cancellation);
+    rebuild(table, cancellation, lock);
     Files.write(file, Arrays.copyOf(out.array(), out.position()));
   }
 
@@ -246,6 +253,14 @@ public record AttributeIndex(String name, String field, FileGdbFieldType type) {
 
   /** Rebuilds from live rows. Bound both the sort buffer and the number of open runs. */
   public void rebuild(FileGdbTable table, Runnable cancellation) throws IOException {
+    try (var lock = WriterLock.component(table.path(), cancellation)) {
+      rebuild(table, cancellation, lock);
+    }
+  }
+
+  /** Rebuild under the lock of an already open database writer. */
+  public void rebuild(FileGdbTable table, Runnable cancellation, WriterLock lock) throws IOException {
+    lock.requireComponent(table.path());
     if (width() == 0 || table.field(field).map(FileGdbField::type).orElse(null) != type)
       throw new IOException("Incompatible index field " + field);
     Path target = path(table.path());

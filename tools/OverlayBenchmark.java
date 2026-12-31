@@ -1,4 +1,5 @@
 import ch.so.agi.filegdb.FileGeodatabase;
+import ch.so.agi.filegdb.IntegrityMode;
 import ch.so.agi.filegdb.table.FileGdbField;
 import ch.so.agi.filegdb.write.TableDefinition;
 import java.nio.file.*;
@@ -42,12 +43,12 @@ class OverlayBenchmark {
     }
   }
 
-  static void update(Path target) throws Exception {
+  static void update(Path target, IntegrityMode mode) throws Exception {
     Path work = target.resolveSibling("." + target.getFileName() + ".filegdb4j-work.gdb");
     long total = bytes(target);
     long start = System.nanoTime();
     long opened, staged, initial, written;
-    try (var edit = FileGeodatabase.edit(target)) {
+    try (var edit = FileGeodatabase.edit(target, mode)) {
       opened = System.nanoTime();
       initial = bytes(work);
       try (var writer = edit.database().appendRows("counter")) {
@@ -69,7 +70,8 @@ class OverlayBenchmark {
     }
     System.out.printf(
         Locale.ROOT,
-        "%d,%d,%d,%.3f,%.3f,%.3f%n",
+        "%s,%d,%d,%d,%.3f,%.3f,%.3f%n",
+        mode,
         total,
         initial,
         staged,
@@ -82,8 +84,15 @@ class OverlayBenchmark {
     var dir = Path.of(args[1]).toAbsolutePath().normalize();
     switch (args[0]) {
       case "create" -> create(dir, Integer.parseInt(args[2]));
-      case "update" -> update(dir);
-      default -> throw new IllegalArgumentException("create new.gdb GiB | update disposable.gdb");
+      case "update" ->
+          update(
+              dir,
+              args.length > 2
+                  ? IntegrityMode.valueOf(args[2].toUpperCase(Locale.ROOT))
+                  : IntegrityMode.MANAGED);
+      default ->
+          throw new IllegalArgumentException(
+              "create new.gdb GiB | update disposable.gdb [managed|strict]");
     }
   }
 }
