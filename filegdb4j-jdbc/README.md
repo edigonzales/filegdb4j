@@ -1,7 +1,7 @@
 # FileGDB JDBC
 
 This Java 21+ driver uses H2 2.3.232 to plan SQL over filegdb4j tables. The directory remains
-the row store. The JDBC module is optional for users of the Java 8 core and geometry APIs.
+the row store. The JDBC module is optional for users of the Core and Geometry APIs.
 It has no INTERLIS, native FileGDB or GDAL runtime dependency. This is a development build.
 
 ## Try it
