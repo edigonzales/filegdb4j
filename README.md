@@ -11,7 +11,8 @@ The library is developed standalone and free of Apache Hop and ili2db
 dependencies. First consumer is the
 [hop-vector-raster-plugin](https://github.com/edigonzales/hop-vector-raster-plugin)
 Vector Reader/Writer, where the format is available as `FILEGEODATABASE`;
-afterwards the library can serve as the backend of `ili2ofgdb`.
+the optional [JDBC driver](filegdb4j-jdbc/README.md) is used by `ili2filegdb`.
+
 - Group id: `ch.so.agi`
 - Packages: `ch.so.agi.filegdb`, `ch.so.agi.filegdb.geometry`,
   `ch.so.agi.filegdb.jts`, `ch.so.agi.filegdb.cli`
@@ -33,7 +34,7 @@ afterwards the library can serve as the backend of `ili2ofgdb`.
 | Writer: coded/range domains, field assignments and simple 1:1 / 1:n relationship classes | GDAL cross-checked |
 | Writer: n:m mapping-table construction | experimental; no complete data export API |
 | Writer: native spatial index (`.spx`) | built at close by default |
-| Writer: attribute indexes, updates/deletes | not supported |
+| JDBC: attribute indexes, updates/deletes | Single-column text/integer ATX, standard tables and feature classes |
 | Bezier and ellipse segments | read; writing not supported |
 | MultiPatch | not supported |
 
@@ -231,7 +232,7 @@ indexes cause an error. Bezier/ellipse envelope queries currently fail explicitl
 
 Query results and candidate IDs are currently materialized. Index construction spills entry runs,
 with at most 64 merge inputs open at once; page descriptors still grow with dataset size. This is not yet a fully
-streaming large-dataset query API. Attribute indexes and updates/deletes remain outside this change.
+streaming large-dataset query API. For attribute lookups and transactional updates see the JDBC module.
 
 Interop detail observed with GDAL 3.11.4: its WKT reconstruction of centre-defined measured
 arcs may insert synthetic intermediate points with M=0 and a repeated start Z. Stored endpoint
@@ -284,8 +285,7 @@ all attribute values; applying defaults and checking domain membership remain ca
 responsibilities. Existing spatial indexes are rebuilt from all stored geometries;
 `false` only suppresses creation of a missing index. Empty appends leave data unchanged.
 
-Attributive indexes, managed GlobalIDs, managed area/length fields, subtypes, attribute
+The core append API rejects attribute indexes. Managed GlobalIDs, subtypes, attribute
 rules, attachments, controller memberships and complex relationships on edited datasets
-are rejected. Unmodified datasets are copied unchanged. No upsert, user-row update,
-delete, schema migration or data-integrity checks are introduced. Equivalent existing
+are rejected. Unmodified datasets are copied unchanged. Use the JDBC module for indexed updates and deletes. Registered area and length fields are calculated from the stored geometry. Equivalent existing
 domains and relationships can be reused; conflicting definitions are rejected.

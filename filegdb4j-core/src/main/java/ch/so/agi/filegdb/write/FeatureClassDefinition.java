@@ -29,6 +29,7 @@ public final class FeatureClassDefinition {
   private final GeometryFieldDefinition geometry;
   private final CrsDefinition crs;
   private final boolean spatialIndex;
+  private final String lengthField, areaField;
 
   public FeatureClassDefinition(
       String name,
@@ -46,6 +47,23 @@ public final class FeatureClassDefinition {
       GeometryFieldDefinition geometry,
       CrsDefinition crs,
       boolean spatialIndex) {
+    this(name, alias, fields, geometry, crs, spatialIndex, "", "");
+  }
+
+  public String lengthField() { return lengthField; }
+  public String areaField() { return areaField; }
+
+  /** Registers two optional automatic double fields contained in the attribute list. */
+  public FeatureClassDefinition(String name, String alias, List<FileGdbField> fields,
+      GeometryFieldDefinition geometry, CrsDefinition crs, boolean spatialIndex,
+      String lengthField, String areaField) {
+    this.lengthField = Objects.requireNonNull(lengthField);
+    this.areaField = Objects.requireNonNull(areaField);
+    for (String field : new String[]{lengthField, areaField}) {
+      if (!field.isEmpty() && fields.stream().noneMatch(f -> field.equals(f.name())
+          && f.type() == ch.so.agi.filegdb.table.FileGdbFieldType.FLOAT64 && !f.editable()))
+        throw new IllegalArgumentException("Missing non-editable measurement field " + field);
+    }
     if (name == null || name.trim().isEmpty()) {
       throw new IllegalArgumentException("Feature class name is required");
     }
@@ -95,6 +113,7 @@ public final class FeatureClassDefinition {
     }
     FeatureClassDefinition other = (FeatureClassDefinition) o;
     return spatialIndex == other.spatialIndex
+        && lengthField.equals(other.lengthField) && areaField.equals(other.areaField)
         && Objects.equals(name, other.name)
         && Objects.equals(alias, other.alias)
         && Objects.equals(fields, other.fields)
@@ -111,6 +130,8 @@ public final class FeatureClassDefinition {
     result = 31 * result + Objects.hashCode(geometry);
     result = 31 * result + Objects.hashCode(crs);
     result = 31 * result + Boolean.hashCode(spatialIndex);
+    result = 31 * result + Objects.hashCode(lengthField);
+    result = 31 * result + Objects.hashCode(areaField);
     return result;
   }
 

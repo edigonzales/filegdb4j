@@ -78,11 +78,19 @@ public final class DefinitionXml {
     return result;
   }
 
+  /** Name of the registered automatic field. Ordinary columns with similar names are ignored. */
+  public static String measurementField(String xml, boolean area) {
+    Element root = parse(xml);
+    if (root == null) return "";
+    String value = childText(root, area ? "AreaFieldName" : "LengthFieldName");
+    return value == null ? "" : value.trim();
+  }
+
   /** Editing rules whose side effects this library cannot maintain. */
   public static String unsupportedEditingReason(String xml) {
     Element root = parse(xml);
     if (root == null) return "Missing dataset definition";
-    for (String name : Arrays.asList("SubtypeFieldName", "AreaFieldName", "LengthFieldName")) {
+    for (String name : Arrays.asList("SubtypeFieldName")) {
       Element element = find(root, name);
       if (element != null && !element.getTextContent().trim().isEmpty()) return name;
     }

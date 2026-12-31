@@ -1,0 +1,38 @@
+dependencies {
+    api project(':filegdb4j-core')
+    implementation 'com.h2database:h2:2.3.232'
+}
+
+tasks.register('gdalTest', Test) {
+    description = 'Runs independent OpenFileGDB checks using the configured GDAL installation.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    systemProperty 'filegdb.gdal', 'true'
+    maxHeapSize = '128m'
+    outputs.upToDateWhen { false }
+}
+
+tasks.named('jar') {
+    manifest.attributes('Automatic-Module-Name': 'ch.so.agi.filegdb.jdbc')
+}
+
+tasks.register('driverZip', Zip) {
+    group = 'distribution'
+    description = 'Packages the standalone FileGDB driver with its runtime dependencies.'
+    archiveBaseName = 'filegdb4j-jdbc'
+    from tasks.jar
+    from configurations.runtimeClasspath
+    from rootProject.file('LICENSE')
+    from 'README.md'
+    from 'Example.java'
+    from 'Benchmark.java'
+    into('licenses') {
+        from 'src/main/resources/META-INF'
+        exclude 'services/**'
+    }
+}
+
+tasks.withType(Test).configureEach {
+    systemProperty 'filegdb.child.classpath', sourceSets.test.runtimeClasspath.asPath
+}

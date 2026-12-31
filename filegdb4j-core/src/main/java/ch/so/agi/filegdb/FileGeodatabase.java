@@ -145,6 +145,12 @@ public final class FileGeodatabase implements AutoCloseable {
     creator.createRelationship(definition);
   }
 
+  /** Removes an independent table or feature class. Use only inside a private edit transaction. */
+  public void dropStandalone(String name) throws IOException {
+    if (creator == null) throw new IllegalStateException("File geodatabase is not writable");
+    creator.dropStandalone(name);
+  }
+
   public Path path() {
     return directory;
   }

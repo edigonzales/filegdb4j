@@ -135,8 +135,8 @@ public final class GeometryCodec {
     CoordinatePrecision precision = definition.precision();
     long x = cursor.varUInt64();
     long y = cursor.varUInt64();
-    double dfX = x == 0 ? Double.NaN : (x - 1) / precision.xyScale() + precision.xOrigin();
-    double dfY = y == 0 ? Double.NaN : (y - 1) / precision.xyScale() + precision.yOrigin();
+    double dfX = x == 0 ? Double.NaN : ordinate(x - 1, precision.xyScale(), precision.xOrigin());
+    double dfY = y == 0 ? Double.NaN : ordinate(y - 1, precision.xyScale(), precision.yOrigin());
 
     Double dfZ = null;
     Double dfM = null;
@@ -145,23 +145,20 @@ public final class GeometryCodec {
       dfZ =
           z == 0
               ? Double.NaN
-              : (z - 1) / CoordinatePrecision.sanitizeScale(precision.zScale())
-                  + precision.zOrigin();
+              : ordinate(z - 1, CoordinatePrecision.sanitizeScale(precision.zScale()), precision.zOrigin());
       if (hasM) {
         long m = cursor.varUInt64();
         dfM =
             m == 0
                 ? Double.NaN
-                : (m - 1) / CoordinatePrecision.sanitizeScale(precision.mScale())
-                    + precision.mOrigin();
+                : ordinate(m - 1, CoordinatePrecision.sanitizeScale(precision.mScale()), precision.mOrigin());
       }
     } else if (hasM) {
       long m = cursor.varUInt64();
       dfM =
           m == 0
               ? Double.NaN
-              : (m - 1) / CoordinatePrecision.sanitizeScale(precision.mScale())
-                  + precision.mOrigin();
+              : ordinate(m - 1, CoordinatePrecision.sanitizeScale(precision.mScale()), precision.mOrigin());
     }
     return new FileGdbPoint(dfX, dfY, dfZ, dfM);
   }
@@ -188,7 +185,7 @@ public final class GeometryCodec {
         points.set(
             i,
             new FileGdbPoint(
-                p.x(), p.y(), dz.value / sanitizedZScale(definition) + zOrigin(definition), p.m()));
+                p.x(), p.y(), ordinate(dz.value, sanitizedZScale(definition), zOrigin(definition)), p.m()));
       }
     }
     if (hasM && cursor.remaining() >= pointCount) {
@@ -199,7 +196,7 @@ public final class GeometryCodec {
         points.set(
             i,
             new FileGdbPoint(
-                p.x(), p.y(), p.z(), dm.value / sanitizedMScale(definition) + mOrigin(definition)));
+                p.x(), p.y(), p.z(), ordinate(dm.value, sanitizedMScale(definition), mOrigin(definition))));
       }
     }
     return new FileGdbMultiPoint(points);
@@ -257,7 +254,7 @@ public final class GeometryCodec {
               new FileGdbPoint(
                   p.x(),
                   p.y(),
-                  dz.value / sanitizedZScale(definition) + zOrigin(definition),
+                  ordinate(dz.value, sanitizedZScale(definition), zOrigin(definition)),
                   p.m()));
         }
         parts.set(partIndex, new FileGdbPart(points));
@@ -279,7 +276,7 @@ public final class GeometryCodec {
                   p.x(),
                   p.y(),
                   p.z(),
-                  dm.value / sanitizedMScale(definition) + mOrigin(definition)));
+                  ordinate(dm.value, sanitizedMScale(definition), mOrigin(definition))));
         }
         parts.set(partIndex, new FileGdbPart(points));
       }
@@ -413,14 +410,25 @@ public final class GeometryCodec {
     throw new IncompatibleClassChangeError();
   }
 
+  // On integral decimal grids subtract the origin offset before division. Subtracting two
+  // large floating point ordinates after division loses precision near the local origin.
+  private static double ordinate(long grid, double scale, double origin) {
+    double offset = origin * scale;
+    if (origin == Math.rint(origin) && scale == Math.rint(scale)
+        && Math.abs(offset) <= 0x1.0p53 && grid >= -(1L << 53) && grid <= (1L << 53)) {
+      return (grid + (long) offset) / scale;
+    }
+    return grid / scale + origin;
+  }
+
   private static FileGdbPoint readDeltaPoint(
       Cursor cursor, GeometryFieldDefinition definition, Delta dx, Delta dy) {
     CoordinatePrecision precision = definition.precision();
     dx.value += cursor.varIntDelta();
     dy.value += cursor.varIntDelta();
     return new FileGdbPoint(
-        dx.value / precision.xyScale() + precision.xOrigin(),
-        dy.value / precision.xyScale() + precision.yOrigin());
+        ordinate(dx.value, precision.xyScale(), precision.xOrigin()),
+        ordinate(dy.value, precision.xyScale(), precision.yOrigin()));
   }
 
   private static double sanitizedZScale(GeometryFieldDefinition definition) {

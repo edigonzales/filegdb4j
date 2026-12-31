@@ -190,6 +190,9 @@ public final class GdbCreator implements AutoCloseable {
             ch.so.agi.filegdb.catalog.DefinitionXml.fieldInfo(dataset.definition()),
             cancellation);
     writer.setCancellation(cancellation);
+    writer.measurements(
+        ch.so.agi.filegdb.catalog.DefinitionXml.measurementField(dataset.definition(), false),
+        ch.so.agi.filegdb.catalog.DefinitionXml.measurementField(dataset.definition(), true));
     appended.add(dataset.name());
     datasetWriters.add(writer);
     return writer;
@@ -223,7 +226,14 @@ public final class GdbCreator implements AutoCloseable {
       throw new IOException("Unsupported editing rules in " + dataset.name() + ": " + unsupported);
     try (ch.so.agi.filegdb.table.FileGdbTableFile table =
         ch.so.agi.filegdb.table.FileGdbTableFile.open(dataset.tableFile())) {
+      String length = ch.so.agi.filegdb.catalog.DefinitionXml.measurementField(dataset.definition(), false);
+      String area = ch.so.agi.filegdb.catalog.DefinitionXml.measurementField(dataset.definition(), true);
       for (ch.so.agi.filegdb.table.FileGdbField field : table.fields()) {
+        if (field.name().equalsIgnoreCase(length) || field.name().equalsIgnoreCase(area)) {
+          if (table.geomField() == null || field.type() != ch.so.agi.filegdb.table.FileGdbFieldType.FLOAT64)
+            throw new IOException("Invalid measurement field " + field.name());
+          continue;
+        }
         if (field.type() == ch.so.agi.filegdb.table.FileGdbFieldType.GLOBALID
             || (!field.editable()
                 && field.type() != ch.so.agi.filegdb.table.FileGdbFieldType.OBJECTID
@@ -256,6 +266,59 @@ public final class GdbCreator implements AutoCloseable {
     }
   }
 
+  /**
+   * Drops one standalone dataset from a private edit workspace. Rejects linked objects and
+   * unknown sidecars before removing the catalog rows. Always discard the edit on failure.
+   */
+  public void dropStandalone(String name) throws IOException {
+    if (existingCatalog == null || closed || !datasetWriters.isEmpty())
+      throw new IOException("Drop requires a fresh private edit");
+    checkCatalogWritable();
+    ch.so.agi.filegdb.catalog.Dataset dataset = existingCatalog.dataset(name)
+        .orElseThrow(() -> new IOException("Missing dataset " + name));
+    if (dataset.tableNumber() <= 8
+        || ch.so.agi.filegdb.catalog.DefinitionXml.unsupportedEditingReason(dataset.definition()) != null)
+      throw new IOException("Unsupported drop " + name);
+    java.util.UUID uuid = existingCatalog.items().stream()
+        .filter(i -> i.tableNumber() == dataset.tableNumber() && dataset.name().equals(i.name()))
+        .findFirst().orElseThrow(() -> new IOException("Missing catalog item")).uuid();
+    long object = 0, link = 0;
+    try (ch.so.agi.filegdb.table.FileGdbTableFile source =
+        ch.so.agi.filegdb.table.FileGdbTableFile.open(items.path())) {
+      for (long i = 0; i < source.totalRecordCount(); i++) {
+        Object[] row = source.readRow(i);
+        if (row != null && uuid.equals(row[1])) object = i + 1;
+      }
+    }
+    try (ch.so.agi.filegdb.table.FileGdbTableFile source =
+        ch.so.agi.filegdb.table.FileGdbTableFile.open(itemRelationships.path())) {
+      for (long i = 0; i < source.totalRecordCount(); i++) {
+        Object[] row = source.readRow(i);
+        if (row == null || (!uuid.equals(row[2]) && !uuid.equals(row[3]))) continue;
+        if (link != 0 || !uuid.equals(row[3]) || !rootGuid.equalsIgnoreCase(String.valueOf(row[2]))
+            || !DATASET_IN_FOLDER_UUID.equalsIgnoreCase("{" + row[4] + "}"))
+          throw new IOException("Dataset has dependent items: " + name);
+        link = i + 1;
+      }
+    }
+    if (object == 0 || link == 0) throw new IOException("Missing catalog records for " + name);
+    String prefix = GdbPaths.tableFileName(dataset.tableNumber()).replace(".gdbtable", ".");
+    java.util.List<Path> remove = new java.util.ArrayList<>();
+    try (java.nio.file.DirectoryStream<Path> files = Files.newDirectoryStream(directory, prefix + "*")) {
+      for (Path file : files) {
+        String suffix = file.getFileName().toString().substring(prefix.length());
+        if (!suffix.matches("gdbtable|gdbtablx|spx|gdbindexes|[a-zA-Z0-9_]+[.]atx")
+            || !Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+          throw new IOException("Unknown dataset component " + suffix);
+        remove.add(file);
+      }
+    }
+    itemRelationships.deleteRow(link);
+    items.deleteRow(object);
+    systemCatalog.deleteRow(dataset.tableNumber());
+    for (Path file : remove) Files.delete(file);
+  }
+
   private void checkCatalogWritable() throws IOException {
     for (int number : new int[] {1, 3, 4, 6})
       rejectAttributeIndexes(directory.resolve(GdbPaths.tableFileName(number)));
@@ -274,7 +337,6 @@ public final class GdbCreator implements AutoCloseable {
 
   private void checkFields(List<FileGdbField> fields, String geometryName) {
     Set<String> used = new HashSet<>();
-    used.add("objectid");
     if (geometryName != null) {
       if (!geometryName.matches("[\\p{L}_][\\p{L}\\p{N}_]*")
           || geometryName.length() > 64
@@ -411,6 +473,7 @@ public final class GdbCreator implements AutoCloseable {
           new FileGdbGeomField(
               geometry.name(), geometry.alias(), geometry.nullable(), geometry.wkt(), geometry);
       table.addGeometryField(geomField);
+      table.measurements(definition.lengthField(), definition.areaField());
       table.setSpatialIndex(definition.spatialIndex());
       table.writeFieldDescriptors();
 
@@ -533,7 +596,7 @@ public final class GdbCreator implements AutoCloseable {
                   == ch.so.agi.filegdb.catalog.RelationshipCardinality.MANY_TO_MANY
               && definition.mappingTable() == null))
         throw new IOException(
-            "Only simple 1:1/1:n relationships can be added to existing GDBs");
+            "Use a simple relationship or an explicit mapping table for n:m");
       if ("OBJECTID".equalsIgnoreCase(definition.originPrimaryKey()))
         throw new IOException("New relationships must use explicit business keys, not OBJECTID");
     }
@@ -584,8 +647,11 @@ public final class GdbCreator implements AutoCloseable {
         if (datasetUuids.get(definition.mappingTable()) == null) {
           throw new GdbException("Mapping table does not exist: " + definition.mappingTable());
         }
-        keyType(definition.mappingTable(), definition.originForeignKey());
-        keyType(definition.mappingTable(), definition.destinationForeignKey());
+        ch.so.agi.filegdb.table.FileGdbFieldType destinationType =
+            keyType(definition.destinationClassName(), definition.destinationPrimaryKey());
+        if (originType != keyType(definition.mappingTable(), definition.originForeignKey())
+            || destinationType != keyType(definition.mappingTable(), definition.destinationForeignKey()))
+          throw new IllegalArgumentException("Incompatible mapping table key types");
       } else {
         createTable(
                 TableDefinition.builder(definition.name())

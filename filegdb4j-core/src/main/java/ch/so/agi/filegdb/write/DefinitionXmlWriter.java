@@ -20,6 +20,7 @@ final class DefinitionXmlWriter {
 
   static String featureClass(FeatureClassDefinition definition, int dsid) {
     GeometryFieldDefinition geometry = definition.geometry();
+    String oid = TableFileWriter.oidName(definition.fields(), geometry.name());
     StringBuilder xml = new StringBuilder(2048);
     xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     xml.append("<DEFeatureClassInfo xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"");
@@ -34,11 +35,11 @@ final class DefinitionXmlWriter {
     element(xml, 1, "Versioned", "false");
     element(xml, 1, "CanVersion", "false");
     element(xml, 1, "HasOID", "true");
-    element(xml, 1, "OIDFieldName", "OBJECTID");
+    element(xml, 1, "OIDFieldName", oid);
 
     xml.append("  <GPFieldInfoExs xsi:type=\"typens:ArrayOfGPFieldInfoEx\">\n");
     xml.append("    <GPFieldInfoEx xsi:type=\"typens:GPFieldInfoEx\">\n");
-    element(xml, 3, "Name", "OBJECTID");
+    element(xml, 3, "Name", oid);
     element(xml, 3, "FieldType", "esriFieldTypeOID");
     element(xml, 3, "IsNullable", "false");
     element(xml, 3, "Length", "4");
@@ -64,12 +65,24 @@ final class DefinitionXmlWriter {
     element(xml, 1, "HasM", geometry.hasM() ? "true" : "false");
     element(xml, 1, "HasZ", geometry.hasZ() ? "true" : "false");
     element(xml, 1, "HasSpatialIndex", Boolean.toString(definition.spatialIndex()));
-    element(xml, 1, "AreaFieldName", "");
-    element(xml, 1, "LengthFieldName", "");
+    element(xml, 1, "AreaFieldName", definition.areaField());
+    element(xml, 1, "LengthFieldName", definition.lengthField());
     xml.append("  <Extent xsi:nil=\"true\"/>\n");
     writeSpatialReference(xml, geometry, definition.crs());
     xml.append("</DEFeatureClassInfo>");
-    return xml.toString();
+    return clientVersion(xml.toString(), definition.fields());
+  }
+
+  private static String clientVersion(String xml, java.util.List<FileGdbField> fields) {
+    for (FileGdbField field : fields) {
+      if (field.type() == FileGdbFieldType.INT64 || field.type() == FileGdbFieldType.DATE
+          || field.type() == FileGdbFieldType.TIME || field.type() == FileGdbFieldType.DATETIME_WITH_OFFSET
+          || field.highPrecision()) {
+        return xml.replace("schemas/ArcGIS/10.3", "schemas/ArcGIS/10.8")
+            .replace("  <HasOID>", "  <RequiredGeodatabaseClientVersion>13.2</RequiredGeodatabaseClientVersion>\n  <HasOID>");
+      }
+    }
+    return xml;
   }
 
   private static void writeField(StringBuilder xml, FileGdbField field) {
@@ -111,6 +124,7 @@ final class DefinitionXmlWriter {
   }
 
   static String table(String name, java.util.List<FileGdbField> fields, int dsid) {
+    String oid = TableFileWriter.oidName(fields, null);
     StringBuilder xml = new StringBuilder(1024);
     xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     xml.append("<DETableInfo xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"");
@@ -125,10 +139,10 @@ final class DefinitionXmlWriter {
     element(xml, 1, "Versioned", "false");
     element(xml, 1, "CanVersion", "false");
     element(xml, 1, "HasOID", "true");
-    element(xml, 1, "OIDFieldName", "OBJECTID");
+    element(xml, 1, "OIDFieldName", oid);
     xml.append("  <GPFieldInfoExs xsi:type=\"typens:ArrayOfGPFieldInfoEx\">\n");
     xml.append("    <GPFieldInfoEx xsi:type=\"typens:GPFieldInfoEx\">\n");
-    element(xml, 3, "Name", "OBJECTID");
+    element(xml, 3, "Name", oid);
     element(xml, 3, "FieldType", "esriFieldTypeOID");
     element(xml, 3, "IsNullable", "false");
     element(xml, 3, "Length", "4");
@@ -144,7 +158,7 @@ final class DefinitionXmlWriter {
     element(xml, 1, "EXTCLSID", "");
     element(xml, 1, "IsTimeInUTC", "false");
     xml.append("</DETableInfo>");
-    return xml.toString();
+    return clientVersion(xml.toString(), fields);
   }
 
   static String domain(ch.so.agi.filegdb.catalog.Domain domain) {

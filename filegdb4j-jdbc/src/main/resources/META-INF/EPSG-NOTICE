@@ -1,0 +1,4 @@
+Based on IOGP's EPSG Geodetic Parameter Dataset v12.029 (2025-10-02). Source: https://epsg.org/
+Terms of use: https://epsg.org/terms-of-use.html
+Selected horizontal coordinate reference systems from PROJ 9.8.1 converted to Esri WKT1 with GDAL 3.13.3.
+See PROJ-COPYING. This subset is not an official EPSG distribution.
