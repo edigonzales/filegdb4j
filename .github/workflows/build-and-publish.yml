@@ -66,9 +66,11 @@ jobs:
         shell: bash
         run: ./gradlew clean build -PtestJavaVersion=${{ matrix.java }} --no-daemon --stacktrace
 
-      - name: Verify snapshot publication task graph
+      - name: Verify Java 8 API compatibility and snapshot publication
         if: matrix.os == 'ubuntu-24.04' && matrix.java == '21'
-        run: ./gradlew publishSnapshots --dry-run --no-daemon
+        run: |
+          ./gradlew verifyApiCompatibility verifySnapshotPublication --no-daemon
+          ./gradlew publishSnapshots --dry-run --no-daemon
 
       - name: Stage canonical publication bundle
         if: matrix.os == 'ubuntu-24.04' && matrix.java == '21'
@@ -220,7 +222,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish snapshot
+    name: Publish snapshot (${{ matrix.repository }})
     needs: verify
     if: >-
       needs.verify.result == 'success' &&
@@ -230,9 +232,18 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repository: jars.interlis.guru
+            username: INTERLIS_MAVEN_USERNAME
+            password: INTERLIS_MAVEN_TOKEN
+          - repository: jars.sogeo.services
+            username: SOGEO_MAVEN_USERNAME
+            password: SOGEO_MAVEN_PASSWORD
     env:
-      MAVEN_USERNAME: ${{ secrets.INTERLIS_MAVEN_USERNAME }}
-      MAVEN_PASSWORD: ${{ secrets.INTERLIS_MAVEN_TOKEN }}
+      SNAPSHOT_URL: https://${{ matrix.repository }}/snapshots/
 
     steps:
       - name: Download canonical publication bundle
@@ -246,7 +257,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          server-id: sogeo-snapshots
+          server-id: filegdb-snapshots
           server-username: MAVEN_USERNAME
           server-password: MAVEN_PASSWORD
 
@@ -254,9 +265,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$MAVEN_USERNAME"
-          test -n "$MAVEN_PASSWORD"
-
           python3 <<'PY'
           import hashlib
           import json
@@ -280,8 +288,13 @@ jobs:
 
       - name: Deploy runtime modules
         shell: bash
+        env:
+          MAVEN_USERNAME: ${{ secrets[matrix.username] }}
+          MAVEN_PASSWORD: ${{ secrets[matrix.password] }}
         run: |
           set -euo pipefail
+          test -n "$MAVEN_USERNAME"
+          test -n "$MAVEN_PASSWORD"
           version="$(python3 -c 'import json; print(json.load(open("publication-bundle/manifest.json"))["version"])')"
 
           for artifact in filegdb4j-geometry filegdb4j-core filegdb4j-jts filegdb4j-jdbc; do
@@ -294,8 +307,8 @@ jobs:
               -Dfile="${directory}/${artifact}-${version}.jar" \
               -DpomFile="${directory}/${artifact}-${version}.pom" \
               -Dpackaging=jar \
-              -DrepositoryId=sogeo-snapshots \
-              -Durl=https://jars.interlis.guru/snapshots/ \
+              -DrepositoryId=filegdb-snapshots \
+              -Durl="$SNAPSHOT_URL" \
               -Dfiles="${directory}/${artifact}-${version}-sources.jar,${directory}/${artifact}-${version}-javadoc.jar" \
               -Dclassifiers=sources,javadoc \
               -Dtypes=jar,jar
@@ -320,8 +333,8 @@ jobs:
             <version>1.0.0</version>
             <repositories>
               <repository>
-                <id>sogeo-snapshots</id>
-                <url>https://jars.interlis.guru/snapshots/</url>
+                <id>filegdb-snapshots</id>
+                <url>${SNAPSHOT_URL}</url>
                 <releases><enabled>false</enabled></releases>
                 <snapshots><enabled>true</enabled></snapshots>
               </repository>

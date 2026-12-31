@@ -16,6 +16,11 @@ def mavenUsername = providers.gradleProperty('MAVEN_USERNAME')
 def mavenPassword = providers.gradleProperty('MAVEN_PASSWORD')
         .orElse(providers.environmentVariable('MAVEN_PASSWORD'))
 
+def sogeoUsername = providers.environmentVariable('SOGEO_MAVEN_USERNAME')
+        .orElse(providers.gradleProperty('sogeoSnapshotsUsername'))
+def sogeoPassword = providers.environmentVariable('SOGEO_MAVEN_PASSWORD')
+        .orElse(providers.gradleProperty('sogeoSnapshotsPassword'))
+
 subprojects {
     apply plugin: 'java-library'
     apply plugin: 'maven-publish'
@@ -26,10 +31,6 @@ subprojects {
         }
         withSourcesJar()
         withJavadocJar()
-    }
-
-    repositories {
-        mavenCentral()
     }
 
     dependencies {
@@ -80,9 +81,17 @@ subprojects {
                         username = mavenUsername.orNull
                         password = mavenPassword.orNull
                     }
-                    mavenContent {
-                        snapshotsOnly()
+                    mavenContent { snapshotsOnly() }
+                }
+                maven {
+                    name = 'sogeoSnapshots'
+                    url = uri('https://jars.sogeo.services/snapshots/')
+                    authentication { basic(org.gradle.authentication.http.BasicAuthentication) }
+                    credentials {
+                        username = sogeoUsername.orNull
+                        password = sogeoPassword.orNull
                     }
+                    mavenContent { snapshotsOnly() }
                 }
             }
         }
@@ -110,10 +119,12 @@ tasks.register('verifySnapshotPublication') {
 
 tasks.register('publishSnapshots') {
     group = 'publishing'
-    description = 'Publishes the Java 8 modules and JDBC driver to the interlis.guru snapshot repository.'
+    description = 'Publishes the Java 8 libraries and JDBC driver to both snapshot repositories.'
     dependsOn 'verifySnapshotPublication'
-    dependsOn snapshotModuleNames.collect { moduleName ->
-        ":${moduleName}:publishMavenJavaPublicationToInterlisGuruSnapshotsRepository"
+    ['InterlisGuruSnapshots', 'SogeoSnapshots'].each { target ->
+        dependsOn snapshotModuleNames.collect { moduleName ->
+            ":${moduleName}:publishMavenJavaPublicationTo${target}Repository"
+        }
     }
 }
 

@@ -15,7 +15,7 @@ the optional [JDBC driver](filegdb4j-jdbc/README.md) is used by `ili2filegdb`.
 
 - Group id: `ch.so.agi`
 - Packages: `ch.so.agi.filegdb`, `ch.so.agi.filegdb.geometry`,
-  `ch.so.agi.filegdb.jts`, `ch.so.agi.filegdb.cli`
+  `ch.so.agi.filegdb.jts`, `ch.so.agi.filegdb.jdbc`, `ch.so.agi.filegdb.cli`
 - Java 21, Gradle (Groovy DSL)
 
 ## Status
@@ -54,12 +54,13 @@ recognised.
 | `filegdb4j-geometry` | `filegdb4j-geometry` | Geometry model and Esri shape buffer codec (pure JDK) |
 | `filegdb4j-core` | `filegdb4j-core` | Tables, catalog, domains, relationships, public API |
 | `filegdb4j-jts` | `filegdb4j-jts` | JTS adapter (`jts-core`) |
-| `filegdb4j-jdbc` | `filegdb4j-jdbc` | JTS adapter (`jts-core`) |
+| `filegdb4j-jdbc` | `filegdb4j-jdbc` | JDBC driver and H2 table engine (Java 21) |
 | `filegdb4j-test-support` | `filegdb4j-test-support` | Fixtures, `ogrinfo`/`ogr2ogr` helpers |
 | `filegdb4j-cli` | `filegdb4j-cli` | Small inspection command line tool |
 
-The dependency direction is `cli`/`jts`/`test-support` → `core` → `geometry`.
-`filegdb4j-core` has no dependencies beyond the JDK.
+Core depends only on Geometry and the JDK. JTS and JDBC are separate adapters over Core.
+The CLI and test support use Core and JTS. Hop uses the Java 8 libraries on the classpath.
+Only JDBC brings in H2.
 
 ## Build
 
@@ -68,19 +69,28 @@ The dependency direction is `cli`/`jts`/`test-support` → `core` → `geometry`
 ./gradlew publishToMavenLocal
 ```
 
+### Dependency resolution
+
+Gradle uses Maven Central and the Gradle Plugin Portal by default. To use the authenticated
+mirror at `https://jars.sogeo.services/maven-all/`, set both `sogeoMirrorUsername` and
+`sogeoMirrorPassword` in the user Gradle properties, or set `SOGEO_MAVEN_MIRROR_USERNAME`
+and `SOGEO_MAVEN_MIRROR_PASSWORD`. Keep credentials outside the checkout.
+
 ### Maven snapshots
 
-The three Java 8 libraries and the Java 21 JDBC driver are published as Maven snapshots to
-`https://jars.interlis.guru/snapshots/`:
+Both [SOGEO](https://jars.sogeo.services/snapshots/) and
+[interlis.guru](https://jars.interlis.guru/snapshots/) serve the same verified build.
+Choose one repository per consumer to avoid mixing timestamped snapshots.
 
 | Module | Maven coordinates |
 |---|---|
 | `filegdb4j-geometry` | `ch.so.agi:filegdb4j-geometry:0.1.0-SNAPSHOT` |
 | `filegdb4j-core` | `ch.so.agi:filegdb4j-core:0.1.0-SNAPSHOT` |
 | `filegdb4j-jts` | `ch.so.agi:filegdb4j-jts:0.1.0-SNAPSHOT` |
+| `filegdb4j-jdbc` | `ch.so.agi:filegdb4j-jdbc:0.1.0-SNAPSHOT` |
 
-`filegdb4j-test-support` and `filegdb4j-cli` are not published to the remote
-repository. The generated POMs preserve the dependency chain from JTS to Core
+`filegdb4j-test-support` and `filegdb4j-cli` are not published to remote
+repositories. The generated POMs preserve the dependency chain from JTS to Core
 to Geometry.
 
 For a local consumer such as
@@ -91,20 +101,18 @@ repository first:
 ./gradlew publishToMavenLocal
 ```
 
-To publish a snapshot directly, set `MAVEN_USERNAME` and `MAVEN_PASSWORD` (or
-the identically named Gradle properties) and run:
+The main branch workflow verifies Java 8 API compatibility, builds a single bundle,
+and deploys it in two independent jobs. Each job resolves the four modules from its
+own repository with an empty Maven cache. Pull requests only run verification.
 
-```bash
-./gradlew publishSnapshots
-```
+| Destination | GitHub Actions secrets | Gradle properties for the corresponding publication |
+|---|---|---|
+| interlis.guru | `INTERLIS_MAVEN_USERNAME`, `INTERLIS_MAVEN_TOKEN` | `MAVEN_USERNAME`, `MAVEN_PASSWORD` |
+| SOGEO | `SOGEO_MAVEN_USERNAME`, `SOGEO_MAVEN_PASSWORD` | `sogeoSnapshotsUsername`, `sogeoSnapshotsPassword` |
 
-The GitHub Actions workflow publishes only after the complete verification
-matrix succeeds. It uses the `INTERLIS_MAVEN_USERNAME` and
-`INTERLIS_MAVEN_TOKEN` repository secrets and publishes the exact artifacts from
-the verified build. Pull requests run verification only. The first consumer
-build should be run after the snapshot publication and its repository smoke
-test have completed; `hop-vector-raster-plugin` already contains the required
-snapshot repository and dependency declarations.
+Use `./gradlew publishSnapshots --dry-run` to inspect both targets without uploading.
+Use `./gradlew verifyApiCompatibility` before changing the libraries consumed by Hop.
+The JDBC driver is tested separately and requires Java 21 or later.
 
 Tests that need reference data or the GDAL command line tools are skipped when
 they are not available. The fixture directory is passed through the
