@@ -54,6 +54,7 @@ recognised.
 | `filegdb4j-geometry` | `filegdb4j-geometry` | Geometry model and Esri shape buffer codec (pure JDK) |
 | `filegdb4j-core` | `filegdb4j-core` | Tables, catalog, domains, relationships, public API |
 | `filegdb4j-jts` | `filegdb4j-jts` | JTS adapter (`jts-core`) |
+| `filegdb4j-jdbc` | `filegdb4j-jdbc` | JTS adapter (`jts-core`) |
 | `filegdb4j-test-support` | `filegdb4j-test-support` | Fixtures, `ogrinfo`/`ogr2ogr` helpers |
 | `filegdb4j-cli` | `filegdb4j-cli` | Small inspection command line tool |
 
@@ -69,7 +70,7 @@ The dependency direction is `cli`/`jts`/`test-support` → `core` → `geometry`
 
 ### Maven snapshots
 
-The three runtime modules are published as Maven snapshots to
+The three Java 8 libraries and the Java 21 JDBC driver are published as Maven snapshots to
 `https://jars.interlis.guru/snapshots/`:
 
 | Module | Maven coordinates |

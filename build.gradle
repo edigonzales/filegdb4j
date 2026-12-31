@@ -9,6 +9,8 @@ def runtimeModuleNames = [
         'filegdb4j-jts'
 ]
 
+def snapshotModuleNames = runtimeModuleNames + ['filegdb4j-jdbc']
+
 def mavenUsername = providers.gradleProperty('MAVEN_USERNAME')
         .orElse(providers.environmentVariable('MAVEN_USERNAME'))
 def mavenPassword = providers.gradleProperty('MAVEN_PASSWORD')
@@ -69,7 +71,7 @@ subprojects {
             }
         }
 
-        if (runtimeModuleNames.contains(project.name)) {
+        if (snapshotModuleNames.contains(project.name)) {
             repositories {
                 maven {
                     name = 'interlisGuruSnapshots'
@@ -97,7 +99,7 @@ tasks.register('verifySnapshotPublication') {
             throw new GradleException("Snapshot publication requires a -SNAPSHOT version, got ${rootVersion}")
         }
 
-        runtimeModuleNames.each { moduleName ->
+        snapshotModuleNames.each { moduleName ->
             def module = project(":${moduleName}")
             if (module.version.toString() != rootVersion) {
                 throw new GradleException("${moduleName} has version ${module.version}, expected ${rootVersion}")
@@ -108,9 +110,9 @@ tasks.register('verifySnapshotPublication') {
 
 tasks.register('publishSnapshots') {
     group = 'publishing'
-    description = 'Publishes the three runtime modules to the interlis.guru snapshot repository.'
+    description = 'Publishes the Java 8 modules and JDBC driver to the interlis.guru snapshot repository.'
     dependsOn 'verifySnapshotPublication'
-    dependsOn runtimeModuleNames.collect { moduleName ->
+    dependsOn snapshotModuleNames.collect { moduleName ->
         ":${moduleName}:publishMavenJavaPublicationToInterlisGuruSnapshotsRepository"
     }
 }
