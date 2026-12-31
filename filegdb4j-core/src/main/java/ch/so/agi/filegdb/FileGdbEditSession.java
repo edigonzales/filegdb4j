@@ -24,11 +24,37 @@ public final class FileGdbEditSession implements AutoCloseable {
 
   public static FileGdbEditSession open(Path target, boolean create, Runnable cancellation)
       throws IOException {
-    return new FileGdbEditSession(target, create, cancellation);
+    return open(target, create, cancellation, 5000);
   }
 
-  private FileGdbEditSession(Path requested, boolean create, Runnable cancellation)
+  /** Wait at most timeoutMillis for the writer lock. Zero attempts the lock once. */
+  public static FileGdbEditSession open(
+      Path target, boolean create, Runnable cancellation, int timeoutMillis) throws IOException {
+    return new FileGdbEditSession(target, create, cancellation, false, timeoutMillis);
+  }
+
+  /** Resolve an interrupted directory swap before opening a catalog, under the writer lock. */
+  public static void recoverIfNeeded(Path requested, boolean readOnly) throws IOException {
+    recoverIfNeeded(requested, readOnly, 5000);
+  }
+
+  /** Apply the same lock timeout to journal recovery and ordinary edits. */
+  public static void recoverIfNeeded(Path requested, boolean readOnly, int timeoutMillis)
       throws IOException {
+    Path target = requested.toAbsolutePath().normalize();
+    if (Files.exists(target)) target = target.toRealPath();
+    String prefix = "." + target.getFileName() + ".filegdb4j-";
+    if (!Files.exists(target.resolveSibling(prefix + "journal"))
+        && !Files.exists(target.resolveSibling(prefix + "backup.gdb"))) return;
+    if (readOnly) throw new IOException("FileGDB recovery requires a writable connection: " + target);
+    try (FileGdbEditSession ignored = new FileGdbEditSession(target, false, () -> {}, true, timeoutMillis)) {
+      // Recovery runs in the constructor before checking the target or creating a workspace.
+    }
+  }
+
+  private FileGdbEditSession(Path requested, boolean create, Runnable cancellation, boolean recoveryOnly, int timeoutMillis)
+      throws IOException {
+    if (timeoutMillis < 0) throw new IllegalArgumentException("Negative lock timeout");
     this.cancellation = Objects.requireNonNull(cancellation);
     Path normalized = requested.toAbsolutePath().normalize();
     if (Files.exists(normalized)) normalized = normalized.toRealPath();
@@ -46,7 +72,7 @@ public final class FileGdbEditSession implements AutoCloseable {
               target.resolveSibling(prefix + "lock"),
               StandardOpenOption.CREATE,
               StandardOpenOption.WRITE);
-      long deadline = System.nanoTime() + 5_000_000_000L;
+      long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
       while (lock == null) {
         cancellation.run();
         try {
@@ -54,16 +80,18 @@ public final class FileGdbEditSession implements AutoCloseable {
         } catch (OverlappingFileLockException ignored) {
         }
         if (lock != null) break;
-        if (System.nanoTime() >= deadline)
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0)
           throw new IOException("FileGDB is already being written: " + target);
         try {
-          Thread.sleep(25);
+          Thread.sleep(Math.min(25L, (remaining + 999_999L) / 1_000_000L));
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
           throw new IOException("Interrupted waiting for FileGDB lock", e);
         }
       }
       recover();
+      if (recoveryOnly) return;
       if (Files.exists(target) == create)
         throw new IOException(
             create ? "Target already exists: " + target : "Target does not exist: " + target);

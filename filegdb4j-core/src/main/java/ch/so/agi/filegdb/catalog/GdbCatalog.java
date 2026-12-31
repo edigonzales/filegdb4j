@@ -29,6 +29,7 @@ public final class GdbCatalog {
   private final List<String> tableNames;
   private final Map<String, Integer> tableNumberByName;
   private final List<GdbItem> items;
+  private volatile List<Dataset> cachedDatasets;
   private volatile List<Domain> domains;
   private volatile List<RelationshipClass> relationships;
 
@@ -86,7 +87,10 @@ public final class GdbCatalog {
     return Files.isRegularFile(file) ? Optional.of(file) : Optional.empty();
   }
 
+  /** Immutable dataset metadata for this catalog snapshot. Reopen after DDL. */
   public List<Dataset> datasets() {
+    List<Dataset> cached = cachedDatasets;
+    if (cached != null) return cached;
     List<Dataset> datasets = new ArrayList<>();
     for (GdbItem item : items) {
       if (item.name() == null || item.name().trim().isEmpty() || item.tableNumber() == 0) {
@@ -105,7 +109,8 @@ public final class GdbCatalog {
           new Dataset(
               item.name(), kind, item.tableNumber(), tableFile, definition, DefinitionXml.crs(definition)));
     }
-    return Collections.unmodifiableList(new ArrayList<>(datasets));
+    cachedDatasets = Collections.unmodifiableList(datasets);
+    return cachedDatasets;
   }
 
   public Optional<Dataset> dataset(String name) {

@@ -56,7 +56,7 @@ public final class TableFileWriter implements AutoCloseable {
   private final boolean hasM;
   private final List<FileGdbField> attributeFields = new ArrayList<>();
   private final Set<String> fieldNames =
-      new HashSet<>(java.util.Collections.singletonList("objectid"));
+      new HashSet<>();
   private List<FileGdbField> physicalFields;
   private FileGdbGeomField geometryField;
   private int geometryFieldIndex = -1;
@@ -70,6 +70,13 @@ public final class TableFileWriter implements AutoCloseable {
   private Runnable cancellation = () -> {};
   private int gridCount = 1;
   private boolean changed = true;
+  private boolean recomputeExtent;
+  private String lengthField = "", areaField = "";
+
+  void measurements(String length, String area) {
+    lengthField = length;
+    areaField = area;
+  }
 
   public void setCancellation(Runnable check) {
     cancellation = java.util.Objects.requireNonNull(check);
@@ -172,21 +179,7 @@ public final class TableFileWriter implements AutoCloseable {
     changed = spatialIndex && !indexed;
     if (geometryField != null) {
       gridCount = geometryField.geometry().spatialIndexGridResolution().size();
-      // Scan stored geometries: missing/stale source extents must not lose old features.
-      for (long i = 0; i < totalRecordCount; i++) {
-        cancellation.run();
-        Object[] row = source.readRow(i);
-        if (row != null && row[geometryFieldIndex] instanceof FileGdbGeometry) {
-          FileGdbGeometry g = (FileGdbGeometry) row[geometryFieldIndex];
-          updateExtent(g);
-          ch.so.agi.filegdb.geometry.Envelope b =
-              ch.so.agi.filegdb.geometry.GeometryBounds.of(g);
-          if (b != null) {
-            include(new FileGdbPoint(b.xMin(), b.yMin()));
-            include(new FileGdbPoint(b.xMax(), b.yMax()));
-          }
-        }
-      }
+      scanExtent(source);
     }
   }
 
@@ -199,6 +192,7 @@ public final class TableFileWriter implements AutoCloseable {
     if (closed || objectId < 1 || objectId > totalRecordCount)
       throw new IOException("Invalid row: " + objectId);
     cancellation.run();
+    recomputeExtent = geometryField != null;
     long oldOffset = readIndexOffset(objectId);
     if (oldOffset == 0) throw new IOException("Missing row: " + objectId);
     byte[] encoded = encodeRow(values, geometry);
@@ -239,6 +233,7 @@ public final class TableFileWriter implements AutoCloseable {
     deleted.i32(-length);
     writeFully(table, offset, deleted.toByteArray());
     writeIndexOffset(objectId, 0L);
+    recomputeExtent = geometryField != null;
     validRecordCount--;
     changed = true;
     updateHeaders();
@@ -444,6 +439,15 @@ public final class TableFileWriter implements AutoCloseable {
     }
   }
 
+  static String oidName(List<FileGdbField> attributes, String geometry) {
+    Set<String> names = new HashSet<>();
+    for (FileGdbField f : attributes) names.add(f.name().toLowerCase(Locale.ROOT));
+    if (geometry != null) names.add(geometry.toLowerCase(Locale.ROOT));
+    String name = "OBJECTID";
+    for (int i=1; names.contains(name.toLowerCase(Locale.ROOT)); i++) name = "FID_" + i;
+    return name;
+  }
+
   /** Writes the field descriptor section and prepares the table for rows. */
   public void writeFieldDescriptors() throws IOException {
     if (fieldsWritten) {
@@ -452,7 +456,7 @@ public final class TableFileWriter implements AutoCloseable {
     physicalFields = new ArrayList<>(attributeFields.size() + 2);
     physicalFields.add(
         new FileGdbField(
-            "OBJECTID", "", FileGdbFieldType.OBJECTID, false, true, false, 0, false, null));
+            oidName(attributeFields, geometryField == null ? null : geometryField.name()), "", FileGdbFieldType.OBJECTID, false, true, false, 0, false, null));
     physicalFields.addAll(attributeFields);
     if (geometryField != null) {
       geometryFieldIndex = physicalFields.size();
@@ -571,6 +575,12 @@ public final class TableFileWriter implements AutoCloseable {
     java.util.Arrays.fill(mask, (byte) 0xFF);
     int nullableIndex = 0;
 
+    ch.so.agi.filegdb.geometry.GeometryMeasures measures = null;
+    if (geometry != null && (!lengthField.isEmpty() || !areaField.isEmpty())) {
+      FileGdbGeometry stored = GeometryCodec.decode(
+          GeometryCodec.encode(geometry, geometryField.geometry()), geometryField.geometry());
+      measures = ch.so.agi.filegdb.geometry.GeometryMeasures.of(stored);
+    }
     int attributeIndex = 0;
     for (int i = 0; i < physicalFields.size(); i++) {
       FileGdbField field = physicalFields.get(i);
@@ -604,6 +614,8 @@ public final class TableFileWriter implements AutoCloseable {
       }
 
       Object value = attributeValues[attributeIndex++];
+      if (field.name().equalsIgnoreCase(lengthField)) value = measures == null ? null : measures.length();
+      if (field.name().equalsIgnoreCase(areaField)) value = measures == null ? null : Math.abs(measures.signedArea());
       if (value == null) {
         if (!field.nullable()) {
           throw new GdbException("Null value in non-nullable field " + field.name());
@@ -772,6 +784,25 @@ public final class TableFileWriter implements AutoCloseable {
       bytes[8 + i] = (byte) (least >>> (56 - 8 * i));
     }
     return bytes;
+  }
+
+  private void scanExtent(ch.so.agi.filegdb.table.FileGdbTableFile source) throws IOException {
+      minX = minY = maxX = maxY = minZ = maxZ = minM = maxM = Double.NaN;
+      // Scan stored geometries: missing/stale source extents must not lose old features.
+      for (long i = 0; i < totalRecordCount; i++) {
+        cancellation.run();
+        Object[] row = source.readRow(i);
+        if (row != null && row[geometryFieldIndex] instanceof FileGdbGeometry) {
+          FileGdbGeometry g = (FileGdbGeometry) row[geometryFieldIndex];
+          updateExtent(g);
+          ch.so.agi.filegdb.geometry.Envelope b =
+              ch.so.agi.filegdb.geometry.GeometryBounds.of(g);
+          if (b != null) {
+            include(new FileGdbPoint(b.xMin(), b.yMin()));
+            include(new FileGdbPoint(b.xMax(), b.yMax()));
+          }
+        }
+      }
   }
 
   private void updateExtent(FileGdbGeometry geometry) {
@@ -976,7 +1007,7 @@ public final class TableFileWriter implements AutoCloseable {
     sizes.i64(offsetFieldDesc);
     writeFully(table, 24, sizes.toByteArray());
 
-    if (bboxFileOffset >= 0 && !Double.isNaN(minX)) {
+    if (bboxFileOffset >= 0 && (recomputeExtent || !Double.isNaN(minX))) {
       BinaryBuffer bbox = new BinaryBuffer(32);
       bbox.f64(minX);
       bbox.f64(minY);
@@ -1044,6 +1075,12 @@ public final class TableFileWriter implements AutoCloseable {
     try {
       if (fieldsWritten && changed) {
         cancellation.run();
+        if (recomputeExtent) {
+          try (ch.so.agi.filegdb.table.FileGdbTableFile current =
+              ch.so.agi.filegdb.table.FileGdbTableFile.open(path)) {
+            scanExtent(current);
+          }
+        }
         sync();
         if (spatialIndex) {
           double grid = ch.so.agi.filegdb.index.SpatialIndex.build(path, cancellation);
